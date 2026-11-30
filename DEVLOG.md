@@ -22,3 +22,25 @@
   - 开发文档 4.1/第 8 章提到的任务名 `:composeApp:*` 在新版向导结构下应读作 `:androidApp:*` / `:desktopApp:*` / `:shared:*`。这是向导当前生成结构，不属于"手写配置"。
   - 工作区路径含中文（`E:\项目储存\易声app\yisheng-kmp`）。10.9 要求实测：本次构建在此路径进行，结果见下一条；若出现无法解释的报错，移到纯英文路径重试。
 - 下一步：两端构建验证 → 汇报用户 → 等下令进入 M0（V1–V6）。
+
+## [2026-11-30] 两端构建验证 + 工程迁移到纯英文路径
+
+- 做了什么：
+  - 在原中文路径 `E:\项目储存\易声app\yisheng-kmp\` 尝试两端构建（对应未核实事项 10.9 的实测）。
+  - **Android 端：中文路径下构建成功**（`androidApp-debug.apk`，12.4MB）。AGP 9 的非 ASCII 路径检查用 `android.overridePathCheck=true` 关闭后，其余任务全部正常。
+  - **桌面端：中文路径下失败**。根因已查明并复现：
+    - Compose Desktop 的 `createRuntimeImage` 任务调用 `jlink.exe @参数文件`；jlink 的原生启动器用系统 GBK 代码页解码参数文件（UTF-8），把 `E:\项目储存\易声app\...` 读成乱码路径。
+    - 第一次运行：静默"成功"，实际把整个运行时镜像写到了乱码目录 `E:\椤*...\`（E 盘根目录出现乱码名目录树，136 个文件全是运行时镜像，已确认无源码后删除）。
+    - 复现实验：手动跑 jlink 指向中文输出路径 → 退出码 0 但零产出；指向纯 ASCII 路径 → 正常产出。加 `JDK_JLINK_OPTIONS=-J-Dfile.encoding=UTF-8 -J-Dsun.jnu.encoding=UTF-8` 无效（解码发生在原生层，JVM 参数管不到）。
+    - junction 别名方案（`E:\yisheng-link` → 真实目录）也无效：Gradle 会把工程目录规范回真实中文路径，参数文件里仍是中文。
+  - **按开发文档 4.1 的预案，把工程迁到纯英文路径 `E:\yisheng-kmp\`**（同盘根目录，git 仓库随目录整体迁移）。原工作区位置留了 `yisheng-kmp/迁移说明.md` 指路。
+  - 迁移后清理构建缓存，重新构建：`:androidApp:assembleDebug` + `:desktopApp:createDistributable` + `:shared:jvmTest` **全部通过**（41 秒）。桌面分发目录 `desktopApp/build/compose/binaries/main/app/com.yisheng.app`，APK 在 `androidApp/build/outputs/apk/debug/`。E 盘无乱码目录复发。
+- 结果：通过（迁移后）。中文路径结论：Android 可用，桌面端不可用，与 10.9 的预判一致。
+- 我定的（技术小决定）：
+  1. Gradle 发行包改用**华为云镜像**（`mirrors.huaweicloud.com/gradle/`）。腾讯镜像的 gradle-9.5.1-bin.zip SHA256 与官方不符（官方/华为均为 `bafc141b...`，腾讯实为 `330654ab...`），判定不可信，弃用。wrapper 的 `networkTimeout` 10s→60s、`retries` 0→2，避免长下载被掐断。
+  2. `gradle-daemon-jvm.properties` 删除 `toolchainVendor=AZUL`（前一条已记）。
+  3. 桌面分发任务名：新版插件没有 `installDist`，产出文件夹用 `createDistributable`（与 skill 的命令表一致）。
+- 发现：
+  - 新版向导的 AGP 9.1.1 强制非 ASCII 路径检查（可用 `android.overridePathCheck` 关闭），但关闭只解决 Android 端；桌面端 jlink 的 GBK 解码问题无法在中文路径下绕过。**后续所有构建、运行都在 `E:\yisheng-kmp\` 进行**；Android Studio 打开工程也用这个路径。
+  - 本机 `C:\Users\Lenovo\.gradle\wrapper\dists` 里的 Gradle 9.5.1 已就位（官方校验和通过），后续构建不再下载。
+- 下一步：汇报用户，等下令进入 M0（V1 先在两端各跑一次 Hello 界面并截图）。
