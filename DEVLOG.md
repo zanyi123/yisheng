@@ -44,3 +44,17 @@
   - 新版向导的 AGP 9.1.1 强制非 ASCII 路径检查（可用 `android.overridePathCheck` 关闭），但关闭只解决 Android 端；桌面端 jlink 的 GBK 解码问题无法在中文路径下绕过。**后续所有构建、运行都在 `E:\yisheng-kmp\` 进行**；Android Studio 打开工程也用这个路径。
   - 本机 `C:\Users\Lenovo\.gradle\wrapper\dists` 里的 Gradle 9.5.1 已就位（官方校验和通过），后续构建不再下载。
 - 下一步：汇报用户，等下令进入 M0（V1 先在两端各跑一次 Hello 界面并截图）。
+
+## [2026-11-30] M0-V1 工程能跑
+
+- 做了什么：
+  - 启动本机现成的 Pixel_7 模拟器（API 37.2 镜像），`gradlew :androidApp:installDebug` 安装，启动 MainActivity。
+  - 桌面端 `gradlew :desktopApp:run` 启动窗口「YiSheng」。
+- 结果：**通过**
+  - Android：界面正常渲染「点击我！」按钮（locale=zh-cn 生效），点击后显示 Compose 图 + "Compose: Hello, Android 37!"，交互正常。截图 `devlog-assets/v1-android-1.png`、`v1-android-2.png`。
+  - 桌面：窗口正常显示同一共享 UI，按钮渲染一致。截图 `devlog-assets/v1-desktop-1.png`（已裁剪为仅窗口区域）。
+  - 两端构建均成功（见上条）。
+- 发现：
+  - 桌面端验证截图时发现：后台进程调用 `SetForegroundWindow` 会被 Windows 拦截，无法把窗口拉到前台再点击/截图。以后桌面端的界面验收改为：程序化验证（进程、窗口标题存在）+ 用户在场时人工看效果，不做屏幕坐标点击（本次误点两次，未造成可见影响，已停止）。
+  - Android 截图走 `adb exec-out screencap`（无头，不占屏幕），后续里程碑沿用。
+- 下一步：V2 接口连通（LLM 调用 + 系统音色合成；复刻音色等用户素材）→ V5 桌面播放 → V6 下载器移植。V3/V4 需要用户素材和看额度页。
