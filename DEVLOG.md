@@ -58,3 +58,33 @@
   - 桌面端验证截图时发现：后台进程调用 `SetForegroundWindow` 会被 Windows 拦截，无法把窗口拉到前台再点击/截图。以后桌面端的界面验收改为：程序化验证（进程、窗口标题存在）+ 用户在场时人工看效果，不做屏幕坐标点击（本次误点两次，未造成可见影响，已停止）。
   - Android 截图走 `adb exec-out screencap`（无头，不占屏幕），后续里程碑沿用。
 - 下一步：V2 接口连通（LLM 调用 + 系统音色合成；复刻音色等用户素材）→ V5 桌面播放 → V6 下载器移植。V3/V4 需要用户素材和看额度页。
+
+## [2026-11-30] M0-V6 下载器移植 + 实测（V2/V3/V4 阻塞待用户，V5 预检通过）
+
+- 做了什么：
+  - 完整读完 bili_novel_packer（MIT）的 9 个 Dart 文件（chapterlog/restore/source/base 模型与接口/限速/重试/重定向/重定向拦截/html 工具），按开发文档第 8 章移植为 Kotlin。
+  - 新增包 `shared/src/commonMain/kotlin/com/yisheng/app/downloader/`：
+    - `NovelSource.kt`：对外唯一接口（supportsUrl/getNovel/getCatalog/getChapter + DownloaderException），其余代码只准 import 它。
+    - `core/model/Models.kt`：Work/Volume/Chapter（kotlinx.serialization）。**我定的**：Volume 加了 chapters 字段（卷-章一起返回），比文档 4.2 多一个字段，方便"卷章列表"界面；getCatalog 返回 List<Volume> 而非 List<Chapter>，卷名不丢。
+    - `bilinovel/ChapterLog.kt`：chapterlog.js 下载/缓存/参数解析，含**递归下降整数表达式解析器**（^、位移、四则、一元、括号、十六进制，与 Dart 的 ~/ 和 % 对齐）。
+    - `bilinovel/Restore.kt`：乱序还原（Fisher–Yates + LCG；seed/mod *(i+1) 用浮点除法再 floor，文档 8.3 的关键点）。
+    - `bilinovel/Http.kt`：限速 15 次/分（固定间隔）、失败 3 秒延迟重试 3 次、301/302 手动跟随并自动换域名。
+    - `bilinovel/BiliNovelSource.kt`：详情页/目录/章节分页解析、正文清理（div/ins/figure/script/.tp/.bd、类名字母+4位数字）、乱序还原、翻页导航（url_previous/url_next + #footlink 文字判断页/章）。
+    - `bilinovel/HtmlUtil.kt`：反转义表（含全角变体）、去换行、按标签名正则删节点。
+  - 新依赖（均宽松许可，已核实）：Ktor 3.6.2 + OkHttp 引擎（Apache-2.0）、KSoup 0.2.6（MIT，fleeksoft/ksoup 官方仓库核实）、kotlinx-serialization-json 1.13.0（Apache-2.0）。
+  - 测试：离线回归 16 个全绿（用原仓库保存的真实混淆版 chapterlog.js 作 fixture：fixedLength=20、seed=chapterId*891+403、a=9302、c=49397、mod=233280；乱序还原用测试内独立算法实现双向验证；空段落/文本节点不被移动；短章节不洗牌）。
+  - **实测**（`YISHENG_V6=1 :shared:jvmTest`）：从首页排行榜发现作品《春夏秋冬代行者》（id=3177，作者晓佳奈），9 卷 97 章；抽「春之舞〔上〕」卷的 3 章：插图(25 段)、序章(20 段)、第一章(1132 段)，全部通过清理与断言；产物在 `devlog-assets/v6/`。人工比对了序章全文与第一章开头/中段洗牌区，段落顺序通顺（还原生效）。
+- 我定的（技术小决定）：
+  1. **目录里 href 是 javascript: 的旧版章节**（本次实测真遇到了：「序」）：按 Dart 版兜底逻辑移植——用下一章第一页的"上一章"反推；没有下一章则从上一章沿"下一页"走到末页取"下一章"。实测反推成功（序章 id=161577）。
+  2. **章节 URL 反推放在 getCatalog 时做**（Dart 版是下载章节时惰性做）：目录多花 0–2 个请求（限速内），换来接口返回的章节 ID 全部真实可用，下游不用管占位符。
+  3. **旧版"从上/下一章缺 URL 反推"的更多兜底**（详情页补目录、从下一章往回翻页找上一章链接）未移植完整链路，只移植了实测命中的路径；将来真遇到再补。
+  4. getChapter 返回"清理+还原后的正文 HTML"（只有 <p> 与 <img>），原始网页落盘是 M1 的事（htmlPath 字段）。
+  5. 新版向导的 `System.currentTimeMillis()` 在 commonMain 不可用，加了 `platform/nowMs()` expect/actual（两端各 3 行）。
+- 结果：**V6 通过**（离线回归 16/16 + 真实下载 3 章全过、乱序还原人工比对通顺）。
+- 其他验证：
+  - **V2/V3/V4 阻塞**：`DASHSCOPE_API_KEY` 未设置（用户级/机器级都没有），素材目录也不存在。这是只有用户能做的事，已汇报。设置好 Key 后 V2（旧域名连通性、LLM 调用、建音色、合成）和 V3（听感选模型）可立即开跑。
+  - **V5 预检通过**：javax.sound.sampled 生成/读回 24kHz 16-bit 单声道 wav，Clip 打开与解码路径正常（0.5s 测试音未外放）。正式 V5（播 V2 合成的 wav 并出声）等 V2。
+- 发现：
+  - 哔哩轻小说移动端首页的作品链接是相对地址（`/novel/{id}.html`），Dart 版也是按相对拼接处理的，移植时保持一致。
+  - 网站当前对直连请求无 Cloudflare/验证码（curl 直连失败但 JVM 正常，原因未深究，Ktor/OkHttp 请求一直稳定）。
+- 下一步：等用户设置 `DASHSCOPE_API_KEY` → V2 接口连通 → V3 听感选模型（需素材）→ V4 看额度 → V5 正式验证。
