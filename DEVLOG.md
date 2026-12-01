@@ -88,3 +88,41 @@
   - 哔哩轻小说移动端首页的作品链接是相对地址（`/novel/{id}.html`），Dart 版也是按相对拼接处理的，移植时保持一致。
   - 网站当前对直连请求无 Cloudflare/验证码（curl 直连失败但 JVM 正常，原因未深究，Ktor/OkHttp 请求一直稳定）。
 - 下一步：等用户设置 `DASHSCOPE_API_KEY` → V2 接口连通 → V3 听感选模型（需素材）→ V4 看额度 → V5 正式验证。
+
+## [2026-11-30] 工程迁回用户指定目录 + Gradle 升级修复中文路径测试
+
+- 背景：用户指出工程应放在 `E:\项目储存\易声app\yisheng-kmp\`（与开发文档等同级），不应外移。已把工程从 `E:\yisheng-kmp\` 移回原位，git 仓库随迁完好，占位文件已删。
+- 做了什么：
+  - **根因定位（测试 worker）**：中文路径下 `:shared:jvmTest` 报 `ClassNotFoundException`。经查是 Gradle 官方已知 bug [#30304](https://github.com/gradle/gradle/issues/30304)：Gradle 给测试 worker 写的类路径 @argfile 是 UTF-8，Windows 上 JVM 按 GBK（native encoding）读 argfile，中文类路径全部乱码。9.7.0 起修复（改为按 native.encoding 写 argfile）。
+  - **修复**：wrapper 从 Gradle 9.5.1 升级到 **9.7.1**。本机 `~/.gradle/wrapper/dists` 里已有 9.7.1 完整安装（缓存目录名 = 官方 URL 的 MD5/base36，已算出匹配），wrapper 指向官方 URL 后零下载直接复用；SHA256 校验和取自华为云镜像（`acd53f1e...`），与该镜像一贯与官方一致的表现相符。
+  - 撤掉了先前无效的 jlink 参数文件转码钩子（参数文件是任务执行时由插件重新生成的，doFirst 转换会被覆盖；且触发过配置缓存不兼容报错），构建脚本已还原干净。
+- 结果：**中文路径下全绿**——`:androidApp:assembleDebug`（APK 14.8MB）+ `:shared:jvmTest`（16/16 通过，含下载器回归 13 个）+ `:desktopApp:jar`，E 盘无乱码目录复发。
+- 我定的（技术小决定）：
+  1. Gradle 9.7.1 兼容 AGP 9.1.1（实测通过）；构建日志有"部分特性 Gradle 10 弃用"警告，来自向导生成的插件配置，不影响构建，暂不处理。
+  2. **打包分发（createDistributable/packageMsi）在中文路径下仍不可用**：这是 Compose Multiplatform 插件自己写 argfile 的同类编码问题（jlink/jpackage 的参数文件插件自管，Gradle 升级管不到），且之前实测它还会静默把运行时镜像写到乱码目录。日常开发与运行（`:desktopApp:run`）不经过 jlink，完全不受影响。打包是 M3 分发阶段才需要，到时给用户二选一：① Windows 开启"Beta: 使用 UTF-8 提供全球语言支持"系统选项（一次设置全局解决，个别老软件可能乱码）；② 打包时临时把工程复制到英文路径构建完再拿回产物。**待用户到时选**。
+- 发现：
+  - `E:\yisheng-kmp` 已清空删除；E 盘根目录两次误生成的乱码垃圾目录均已清理并确认工作区完好。
+  - 教训记一条：涉及用户目录结构、项目位置的事，先问再做；开发文档的"建议"和用户实际意愿冲突时以用户为准。
+- 下一步：等用户设置 `DASHSCOPE_API_KEY` 与声优素材 → V2/V3/V4；V1/V5/V6 已完成。
+
+## [2026-11-30] M1 界面与基础设施第一版（用户下令开工 M1）
+
+- 做了什么（用户验收日的 M1 首批交付）：
+  - **七个页面**全部替换向导示例页：接入向导、书架、作品详情、音色、合成、播放页、设置，导航栈 + Material3 简洁主题，全部简体中文。
+  - **基础设施**：
+    - `core/model`：Segment/Character/Voice/Settings/UsageRecord 补全（字段按 4.2，标注相关字段留默认值给 M2）。
+    - `core/store/AppStore`：settings.json、book.json（原子写：临时文件+改名）、voices.json、usage.jsonl（追加）、音频/章节目录布局（4.6）。
+    - `platform`：AppStorage（Android filesDir / 桌面 %APPDATA%\YiSheng）、SecretStore（**Android 用 Android Keystore AES-256-GCM 加密后落盘**；桌面 Base64 存文件并在界面提示风险）、openUrl、AudioPlayer expect/actual、文件选择器 expect/actual（Android SAF / 桌面 AWT FileDialog）。
+    - `core/bailian/BailianClient`：建音色/查询音色（每秒轮询至多 60 秒）、合成（wav/24000Hz，429/5xx 按 1s/2s/4s… 退避最多 5 次，音频 URL 立即下载）、Key 验证（系统音色 longanhuan_v3.1 合成 10 字测试语）、LLM chat（M2 用）、错误转中文提示（401/403 额度/429/欠费）。
+    - `core/pipeline/Splitter`：附录 C 切分规则（引号内对白/跨段对白/120 字按句切/speakText 去引号与破折号/括号注音清理）。
+    - `core/pipeline/SynthOrchestrator`：一键合成一章，缓存键 sha256(模型+音色+speakText+指令+seed) 命中即跳过（不重复计费），并发 1-2，单段失败不阻塞，状态回写 book.json。
+  - **真实数据打通**：书架 → 粘贴网址 → 下载器拉取《春夏秋冬代行者》目录 → 作品详情显示真实卷章（9 卷 97 章结构）→「下载本卷」带限速进度。
+- 我定的（技术小决定）：
+  1. 不引入 material-icons 库（向导工程不带，icons-extended 体积大且版本耦合），控件全部用文字符号（← 音色 设置 + ⏮ ⏸ ▶ ⏭）。
+  2. 导航用手写状态栈（不引入 navigation 库），页面间 Crossfade。
+  3. 合成用应用内协程跑（4.4 的 Android 前台服务 + dataSync 权限推迟到 M1 收尾/需要后台时再做；"中途退出续做"靠缓存键天然支持）。记一条偏离。
+  4. txt 导入：按「第X章/卷/回」标题行切章，无标题则整本一章。
+  5. Android 播放器用 Media3 播放列表 + SilenceMediaSource 插停顿；桌面用 javax.sound 逐段播 + 计时停顿，暂停记录段内位置可续。
+  6. wizard 加"先不填，随便看看"跳过入口。
+- 结果：两端编译通过，`:shared:jvmTest` 16/16；模拟器实测：向导 → 跳过 → 书架空态 → 粘贴网址下载真实作品 → 详情页卷章 → 本卷下载进度，全流程走通（截图 devlog-assets/m1/）。
+- 已知待办（M1 收尾前）：音色创建需 Key（等用户设 Key）；合成与播放页联调需 Key + 音色；设置页费用统计已就绪待数据；Android 前台服务未做。

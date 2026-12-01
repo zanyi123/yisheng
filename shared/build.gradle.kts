@@ -33,6 +33,10 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.compose.uiTooling)
+            // M1 播放器（Android Media3，Apache-2.0）与文件选择（activity-compose）
+            implementation(libs.androidx.media3.exoplayer)
+            implementation(libs.androidx.media3.common)
+            implementation(libs.androidx.activity.compose)
         }
         commonMain.dependencies {
             implementation(libs.compose.runtime)
