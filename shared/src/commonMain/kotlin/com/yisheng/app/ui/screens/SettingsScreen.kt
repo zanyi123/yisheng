@@ -29,8 +29,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yisheng.app.AppRuntime
-import com.yisheng.app.core.store.estimateCost
-import com.yisheng.app.core.store.readUsage
 import com.yisheng.app.getPlatform
 import com.yisheng.app.platform.SecretStore
 import com.yisheng.app.ui.AppTopBar
@@ -43,7 +41,14 @@ fun SettingsScreen(
     onReWizard: () -> Unit,
 ) {
     val settings = AppRuntime.settings
-    val usage = remember { readUsage() }
+    val usageFee = androidx.compose.runtime.produceState<Triple<Int, Long, Long>?>(null) {
+        val records = com.yisheng.app.core.store.Repos.usageRecords()
+        value = Triple(
+            records.sumOf { it.characters },
+            records.sumOf { it.inputTokens },
+            records.sumOf { it.outputTokens },
+        )
+    }.value
     var changeKeyDialog by remember { mutableStateOf(false) }
     var aboutDialog by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
@@ -64,7 +69,7 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SectionTitle("接入")
-            Text("API Key：${if (SecretStore.hasApiKey()) "已保存 ✓" else "未配置"}")
+            Text("API Key：${if (SecretStore.hasApiKey(com.yisheng.app.core.store.Repos.currentProfileId)) "已保存 ✓" else "未配置"}")
             if (isDesktop) {
                 Text(
                     "桌面端 Key 保存在应用数据目录，此电脑上的其他程序可能读取。",
@@ -138,14 +143,17 @@ fun SettingsScreen(
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
-            SectionTitle("费用记录（本机累计）")
-            val totalChars = usage.sumOf { it.characters }
-            val totalIn = usage.sumOf { it.inputTokens }
-            val totalOut = usage.sumOf { it.outputTokens }
+            SectionTitle("费用记录（本档案累计）")
+            val feeText = if (usageFee == null) "统计中…" else {
+                val (chars, tin, tout) = usageFee
+                "约 $chars 字；输入 token $tin / 输出 token $tout"
+            }
+            Text(feeText, style = MaterialTheme.typography.bodySmall)
+            val cost = androidx.compose.runtime.produceState(0.0) {
+                value = com.yisheng.app.core.store.Repos.estimateCost()
+            }.value
             Text(
-                "合成调用 ${usage.size} 次；约 $totalChars 字；" +
-                    "输入 token $totalIn / 输出 token $totalOut；" +
-                    "估算费用 ≈ %.2f 元（未扣免费额度）".format(estimateCost(usage)),
+                "估算费用 ≈ %.2f 元（未扣免费额度；额度以百炼控制台为准）".format(cost),
                 style = MaterialTheme.typography.bodySmall,
             )
             Text(
@@ -188,7 +196,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (newKey.isNotBlank()) {
-                        SecretStore.saveApiKey(newKey)
+                        SecretStore.saveApiKey(com.yisheng.app.core.store.Repos.currentProfileId, newKey)
                     }
                     changeKeyDialog = false
                 }) { Text("保存") }
@@ -210,8 +218,8 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val audioDir = File(com.yisheng.app.platform.appSubDir("audio"))
-                    audioDir.deleteRecursively()
+                    File(com.yisheng.app.platform.appSubDir("profiles", com.yisheng.app.core.store.Repos.currentProfileId, "audio"))
+                        .deleteRecursively()
                     clearConfirm = false
                 }) { Text("删除") }
             },

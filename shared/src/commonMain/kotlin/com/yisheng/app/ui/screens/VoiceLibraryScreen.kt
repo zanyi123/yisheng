@@ -14,11 +14,14 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,9 +36,7 @@ import com.yisheng.app.core.bailian.BailianException
 import com.yisheng.app.core.model.Voice
 import com.yisheng.app.core.model.VoiceStatus
 import com.yisheng.app.core.pipeline.WavUtil
-import com.yisheng.app.core.store.loadVoices
-import com.yisheng.app.core.store.saveVoices
-import com.yisheng.app.core.store.voiceDir
+import com.yisheng.app.core.store.Repos
 import com.yisheng.app.getPlatform
 import com.yisheng.app.platform.AudioPlayer
 import com.yisheng.app.platform.AudioQueueItem
@@ -46,12 +47,16 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Base64
 
-/** 音色页：列表 + 创建流程（选音频 → 显示时长 → 上传 → 等待就绪 → 试听）（开发文档 7） */
+/**
+ * 声线库（开发文档 7.1）：当前档案提取过的声线，按时间排列。
+ * 每条可试听、改名、删除；有"提取新声线"。
+ */
 @Composable
-fun VoiceScreen(onBack: () -> Unit) {
-    var voices by remember { mutableStateOf(loadVoices()) }
-    var createDialog by remember { mutableStateOf(false) }
+fun VoiceLibraryScreen() {
+    val voices by Repos.voicesFlow().collectAsState(initial = emptyList())
+    var extractDialog by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<Voice?>(null) }
     val scope = rememberCoroutineScope()
 
     fun audition(voice: Voice) {
@@ -67,7 +72,7 @@ fun VoiceScreen(onBack: () -> Unit) {
                     text = "你好，这是我的声音，很高兴认识你。",
                     voice = voice.providerVoiceId,
                 )
-                val file = File(voiceDir("_audition"), "audition_${nowMs()}.wav")
+                val file = File(Repos.voiceDir(voice.id), "audition_${nowMs()}.wav")
                 file.writeBytes(result.audio)
                 val player = AudioPlayer()
                 player.load(listOf(AudioQueueItem(0, file.path, 0)), 0)
@@ -79,36 +84,66 @@ fun VoiceScreen(onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        AppTopBar(title = "音色", onBack = onBack)
+        AppTopBar(title = "声线库")
 
         LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
+            Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "音色绑定创建时的合成模型，不能跨模型使用。换合成模型后需要用同一段素材重新创建。",
+                    "声线 = 从声优素材提取、能在百炼使用的音色。同一条声线可以绑到多部作品的标签上。" +
+                        "换合成模型后需要用同一段素材重新提取。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(4.dp))
-                Button(onClick = { createDialog = true }) { Text("新建音色") }
+                Button(onClick = { extractDialog = true }) { Text("提取新声线") }
                 Spacer(Modifier.height(8.dp))
             }
-            items(voices) { voice ->
+            items(voices, key = { it.id }) { voice ->
                 Card(Modifier.fillMaxWidth()) {
+                    var menuOpen by remember { mutableStateOf(false) }
                     Column(Modifier.padding(12.dp)) {
-                        Text(voice.displayName, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "模型：${voice.targetModel} · 状态：${statusText(voice.status)}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (voice.status == VoiceStatus.READY) {
-                            TextButton(onClick = { audition(voice) }) {
-                                Text("试听一句")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(voice.displayName, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    buildString {
+                                        append("来自：${voice.originName.ifBlank { "未知" }} · ")
+                                        append("模型：${voice.targetModel} · ")
+                                        append("状态：${when (voice.status) {
+                                            VoiceStatus.CREATING -> "创建中"
+                                            VoiceStatus.READY -> "就绪"
+                                            VoiceStatus.FAILED -> "失败"
+                                        }}")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
+                            TextButton(onClick = { menuOpen = true }) { Text("···") }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("改名") },
+                                    onClick = {
+                                        menuOpen = false
+                                        renameTarget = voice
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("删除") },
+                                    onClick = {
+                                        menuOpen = false
+                                        scope.launch {
+                                            Repos.deleteVoice(voice.id)
+                                            Repos.voiceDir(voice.id).deleteRecursively()
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                        if (voice.status == VoiceStatus.READY) {
+                            TextButton(onClick = { audition(voice) }) { Text("试听一句") }
                         }
                     }
                 }
@@ -126,31 +161,50 @@ fun VoiceScreen(onBack: () -> Unit) {
         )
     }
 
-    if (createDialog) {
-        CreateVoiceDialog(
-            onDismiss = { createDialog = false },
-            onCreated = {
-                voices = loadVoices()
-                createDialog = false
+    renameTarget?.let { voice ->
+        var nameText by remember(voice.id) { mutableStateOf(voice.displayName) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("改名") },
+            text = {
+                OutlinedTextField(
+                    value = nameText,
+                    onValueChange = { nameText = it },
+                    label = { Text("声线名称") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        Repos.renameVoice(voice.id, nameText)
+                        renameTarget = null
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("取消") } },
+        )
+    }
+
+    if (extractDialog) {
+        VoiceExtractDialog(
+            onDismiss = { extractDialog = false },
+            onDone = { extractDialog = false },
         )
     }
 }
 
-private fun statusText(status: VoiceStatus): String = when (status) {
-    VoiceStatus.CREATING -> "创建中"
-    VoiceStatus.READY -> "就绪"
-    VoiceStatus.FAILED -> "失败"
-}
-
+/** 提取新声线：选音频 → 显示时长 → 上传 → 等待就绪 → 试听一句（7.2 声线阶段同款流程） */
 @Composable
-private fun CreateVoiceDialog(
+fun VoiceExtractDialog(
     onDismiss: () -> Unit,
-    onCreated: (Voice) -> Unit,
+    onDone: (Voice) -> Unit,
 ) {
     var pickedPath by remember { mutableStateOf<String?>(null) }
     var durationMs by remember { mutableStateOf<Long?>(null) }
     var displayName by remember { mutableStateOf("") }
+    var originName by remember { mutableStateOf("") }
     var uploading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -161,7 +215,7 @@ private fun CreateVoiceDialog(
         if (path != null) {
             val d = WavUtil.durationMs(File(path))
             if (d == 0L) {
-                errorText = "读不出这个文件的时长。素材需要 wav 格式（16-bit）；mp3/m4a 请先转换。"
+                errorText = "读不出这个文件的时长。素材需要 wav 格式（16-bit，采样率不低于 16kHz）；mp3/m4a 请先转换。"
             } else {
                 pickedPath = path
                 durationMs = d
@@ -171,11 +225,12 @@ private fun CreateVoiceDialog(
 
     AlertDialog(
         onDismissRequest = { if (!uploading) onDismiss() },
-        title = { Text("新建音色") },
+        title = { Text("提取新声线") },
         text = {
             Column {
                 Text(
-                    "准备 10–20 秒、单人清晰说话、无背景音乐的 wav（16-bit，采样率不低于 16kHz）。不是唱歌，内容不涉及敏感词。",
+                    "准备 10–20 秒、单人清晰说话、无背景音乐的 wav（16-bit，采样率不低于 16kHz）。" +
+                        "不是唱歌，内容不涉及敏感词。会占用百炼的音色额度（前 1000 个免费）。",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -197,7 +252,15 @@ private fun CreateVoiceDialog(
                     OutlinedTextField(
                         value = displayName,
                         onValueChange = { displayName = it },
-                        label = { Text("② 音色名字（如：女主·清冷）") },
+                        label = { Text("② 声线名称（如：女主·清冷）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = originName,
+                        onValueChange = { originName = it },
+                        label = { Text("③ 来自哪位声优或角色（可选）") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -243,9 +306,7 @@ private fun CreateVoiceDialog(
                     scope.launch {
                         try {
                             val bytes = File(path).readBytes()
-                            val dataUri = "data:audio/wav;base64," +
-                                Base64.getEncoder().encodeToString(bytes)
-                            statusText = "创建中…"
+                            val dataUri = "data:audio/wav;base64," + Base64.getEncoder().encodeToString(bytes)
                             val providerVoiceId = client.createVoice(
                                 targetModel = settings.ttsModel,
                                 audio = dataUri,
@@ -254,20 +315,17 @@ private fun CreateVoiceDialog(
                             val ready = client.waitVoiceReady(providerVoiceId)
                             val voice = Voice(
                                 id = "voice_${nowMs()}",
+                                profileId = Repos.currentProfileId,
                                 displayName = displayName,
+                                originName = originName,
                                 targetModel = settings.ttsModel,
                                 providerVoiceId = providerVoiceId,
                                 referenceAudioPath = path,
                                 status = if (ready) VoiceStatus.READY else VoiceStatus.CREATING,
                                 createdAt = nowMs(),
                             )
-                            saveVoices(loadVoices() + voice)
-                            if (AppRuntime.settings.narrationVoiceId.isBlank()) {
-                                AppRuntime.saveSettings(
-                                    AppRuntime.settings.copy(narrationVoiceId = voice.id)
-                                )
-                            }
-                            onCreated(voice)
+                            Repos.saveVoice(voice)
+                            onDone(voice)
                         } catch (e: BailianException) {
                             errorText = e.message
                             uploading = false
@@ -279,7 +337,7 @@ private fun CreateVoiceDialog(
                 },
                 enabled = pickedPath != null && displayName.isNotBlank() && !uploading,
             ) {
-                Text("③ 上传创建")
+                Text("④ 上传提取")
             }
         },
         dismissButton = {

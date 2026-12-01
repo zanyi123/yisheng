@@ -12,6 +12,7 @@ fun main() = application {
         ?.let { File(it, "YiSheng") }
         ?: File(System.getProperty("user.home"), ".yisheng")
     initAppStorage(appData.path)
+    com.yisheng.app.core.db.initDatabaseProvider(appData.path)
 
     Window(
         onCloseRequest = ::exitApplication,

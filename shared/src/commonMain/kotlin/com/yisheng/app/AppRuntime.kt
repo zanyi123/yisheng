@@ -2,39 +2,56 @@ package com.yisheng.app
 
 import com.yisheng.app.core.bailian.BailianClient
 import com.yisheng.app.core.model.Settings
+import com.yisheng.app.core.model.Voice
+import com.yisheng.app.core.model.VoiceStatus
 import com.yisheng.app.core.pipeline.SynthOrchestrator
-import com.yisheng.app.core.store.loadSettings
+import com.yisheng.app.core.store.Repos
+import com.yisheng.app.platform.nowMs
 import com.yisheng.app.platform.SecretStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
-/** 全局运行时：界面各处从这里拿设置、客户端、合成进度 */
+/**
+ * 全局运行时：界面各处从这里拿设置、客户端、合成进度。
+ * init() 在 App 启动时调用一次（建默认档案、载入设置）。
+ */
 object AppRuntime {
     val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val orchestrator = SynthOrchestrator(bgScope)
 
     @Volatile
-    var settings: Settings = loadSettings()
+    var settings: Settings = Settings(profileId = Repos.DEFAULT_PROFILE_ID)
+        private set
 
-    val booksVersion = MutableStateFlow(0) // 书架/详情刷新信号
+    /** 设置就绪信号：启动时 init 完成后置 true */
+    val ready = MutableStateFlow(false)
 
-    fun refreshSettings() {
-        settings = loadSettings()
+    suspend fun init() {
+        Repos.ensureDefaultProfile()
+        settings = Repos.loadSettings()
+        ready.value = true
     }
 
     fun saveSettings(s: Settings) {
         settings = s
-        com.yisheng.app.core.store.saveSettings(s)
+        bgScope.launch { Repos.saveSettings(s) }
     }
 
-    /** 用当前 Key 与设置建一个客户端；没 Key 返回 null（界面提示先走向导） */
+    suspend fun reloadSettings() {
+        settings = Repos.loadSettings()
+    }
+
+    /** 用当前档案的 Key 与设置建一个客户端；没 Key 返回 null（界面提示先走向导） */
     fun client(): BailianClient? {
-        val key = SecretStore.loadApiKey()?.takeIf { it.isNotBlank() } ?: return null
+        val key = SecretStore.loadApiKey(Repos.currentProfileId)?.takeIf { it.isNotBlank() } ?: return null
         return BailianClient(key, settings.baseUrl)
     }
+
+    fun hasKey(): Boolean = SecretStore.hasApiKey(Repos.currentProfileId)
 
     /**
      * 正文来源（开发文档 8.4：下载器只通过 NovelSource 接口对外）。
@@ -42,4 +59,29 @@ object AppRuntime {
      */
     fun novelSource(): com.yisheng.app.downloader.NovelSource =
         com.yisheng.app.downloader.bilinovel.BiliNovelSource()
+
+    /**
+     * 系统声线：没有提取任何声线时兜底用（文档 5.3，系统音色无需复刻）。
+     * 声线库里没有当前模型对应的系统声线记录就建一条。
+     */
+    suspend fun ensureSystemVoice(): Voice {
+        val model = settings.ttsModel
+        val providerVoiceId = com.yisheng.app.core.bailian.BailianClient.systemVoiceFor(model)
+        val existing = Repos.readyVoices().firstOrNull {
+            it.providerVoiceId == providerVoiceId && it.targetModel == model
+        }
+        if (existing != null) return existing
+        val voice = Voice(
+            id = "system_${model}",
+            profileId = Repos.currentProfileId,
+            displayName = "系统音色",
+            originName = "内置（无需素材）",
+            targetModel = model,
+            providerVoiceId = providerVoiceId,
+            status = VoiceStatus.READY,
+            createdAt = nowMs(),
+        )
+        Repos.saveVoice(voice)
+        return voice
+    }
 }

@@ -16,6 +16,7 @@ class MainActivity : ComponentActivity() {
         // 平台注入（存储目录 / 打开链接用的 Context），必须在界面之前
         OpenUrlHelper.init(applicationContext)
         initAppStorage(filesDir.path)
+        com.yisheng.app.core.db.initDatabaseProvider()
 
         setContent {
             App()

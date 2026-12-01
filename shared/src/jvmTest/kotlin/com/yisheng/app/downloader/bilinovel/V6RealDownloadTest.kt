@@ -35,18 +35,20 @@ class V6RealDownloadTest {
         println("V6: 作品 = ${work.title}（id=${work.id}, 作者=${work.author}）")
         assertTrue(work.title.isNotBlank(), "书名不应为空")
 
-        val volumes = source.getCatalog(work)
-        val totalChapters = volumes.sumOf { it.chapters.size }
+        val catalog = source.getCatalog(work)
+        val volumes = catalog.volumes
+        val totalChapters = catalog.chapters.size
         println("V6: 共 ${volumes.size} 卷 / $totalChapters 章")
         assertTrue(volumes.isNotEmpty(), "至少要有一卷")
         assertTrue(totalChapters >= 3, "章节至少 3 章，方便抽样")
 
-        val targetVolume = volumes.first { it.chapters.size >= 3 }
-        println("V6: 抽卷「${targetVolume.title}」（${targetVolume.chapters.size} 章）")
+        val targetVolume = volumes.first { catalog.chapters.count { c -> c.volumeId == it.id } >= 3 }
+        val targetChapters = catalog.chapters.filter { it.volumeId == targetVolume.id }
+        println("V6: 抽卷「${targetVolume.title}」（${targetChapters.size} 章）")
 
         val outDir = File("../devlog-assets/v6").apply { mkdirs() }
         val written = mutableListOf<File>()
-        for (chapter in targetVolume.chapters.take(3)) {
+        for (chapter in targetChapters.take(3)) {
             val html = source.getChapter(chapter)
             val paragraphs = Regex("<p[^>]*>(.*?)</p>", RegexOption.DOT_MATCHES_ALL)
                 .findAll(html).toList()

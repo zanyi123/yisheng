@@ -1,37 +1,57 @@
 package com.yisheng.app.ui
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.animation.Crossfade
 import androidx.compose.ui.graphics.Color
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.snapshots.SnapshotStateList
-import com.yisheng.app.platform.SecretStore
-import com.yisheng.app.ui.screens.BookDetailScreen
+import androidx.compose.ui.unit.dp
+import androidx.compose.material3.lightColorScheme
+import com.yisheng.app.AppRuntime
+import com.yisheng.app.ui.screens.AudioLibraryScreen
 import com.yisheng.app.ui.screens.PlayerScreen
 import com.yisheng.app.ui.screens.SettingsScreen
-import com.yisheng.app.ui.screens.ShelfScreen
-import com.yisheng.app.ui.screens.SynthScreen
-import com.yisheng.app.ui.screens.VoiceScreen
+import com.yisheng.app.ui.screens.TextLibraryScreen
+import com.yisheng.app.ui.screens.VoiceLibraryScreen
 import com.yisheng.app.ui.screens.WizardScreen
+import com.yisheng.app.ui.workbench.WorkbenchScreen
 
 /** 路由 */
 sealed interface Screen {
-    data object Wizard : Screen
-    data object Shelf : Screen
-    data object Voice : Screen
+    data object TextLibrary : Screen
+    data object AudioLibrary : Screen
+    data object VoiceLibrary : Screen
     data object Settings : Screen
-    data class BookDetail(val workId: String) : Screen
-    data class Synth(val workId: String, val chapterId: String) : Screen
-    data class Player(val workId: String, val chapterId: String) : Screen
+    data class Wizard(val fromSettings: Boolean = false) : Screen
+    data class Workbench(val workId: String, val chapterId: String?) : Screen
+    data class Player(val workId: String, val chapterId: String?) : Screen
+}
+
+/** 四个入口（开发文档 7.1） */
+private enum class Entry(val label: String) {
+    TEXT_LIBRARY("文本库"),
+    AUDIO_LIBRARY("配音库"),
+    VOICE_LIBRARY("声线库"),
+    SETTINGS("设置"),
 }
 
 @Composable
@@ -44,58 +64,124 @@ fun App() {
         )
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            RootNav()
+            val ready by AppRuntime.ready.collectAsState()
+            LaunchedEffect(Unit) { AppRuntime.init() }
+            if (!ready) {
+                Box(Modifier.fillMaxSize()) {}
+            } else {
+                RootNav()
+            }
         }
     }
 }
 
 @Composable
 private fun RootNav() {
-    val backStack = remember { mutableStateListOf<Screen>(startScreen()) }
+    LaunchedEffect(Unit) {
+        // 未完成向导（或没有 Key）时先走向导
+        if (!AppRuntime.settings.wizardDone || !AppRuntime.hasKey()) {
+            backStackHolder.stack.add(Screen.Wizard(fromSettings = false))
+        }
+    }
+    val backStack = backStackHolder.stack
+    val current = backStack.lastOrNull() ?: Screen.TextLibrary
 
-    Crossfade(targetState = backStack.lastOrNull() ?: Screen.Shelf, label = "nav") { screen ->
-        when (screen) {
-            Screen.Wizard -> WizardScreen(
-                onDone = { backStack.clear(); backStack.add(Screen.Shelf) }
-            )
+    // 手机用底部标签栏，桌面用左侧导航栏（7.1）——按窗口宽度自适应
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isWide = maxWidth >= 700.dp
+        val body: @Composable () -> Unit = {
+            Crossfade(targetState = current, label = "nav") { screen ->
+                when (screen) {
+                    Screen.TextLibrary -> TextLibraryScreen(
+                        onOpenWorkbench = { workId, chapterId -> backStack.add(Screen.Workbench(workId, chapterId)) },
+                    )
 
-            Screen.Shelf -> ShelfScreen(
-                onOpenWork = { backStack.add(Screen.BookDetail(it)) },
-                onOpenVoice = { backStack.add(Screen.Voice) },
-                onOpenSettings = { backStack.add(Screen.Settings) },
-            )
+                    Screen.AudioLibrary -> AudioLibraryScreen(
+                        onOpenPlayer = { workId, chapterId -> backStack.add(Screen.Player(workId, chapterId)) },
+                        onBackToWorkbench = { workId, chapterId -> backStack.add(Screen.Workbench(workId, chapterId)) },
+                    )
 
-            Screen.Voice -> VoiceScreen(onBack = { backStack.removeLastOrNull() })
+                    Screen.VoiceLibrary -> VoiceLibraryScreen()
 
-            Screen.Settings -> SettingsScreen(
-                onBack = { backStack.removeLastOrNull() },
-                onReWizard = { backStack.clear(); backStack.add(Screen.Wizard) },
-            )
+                    Screen.Settings -> SettingsScreen(
+                        onBack = { backStack.removeLastOrNull() },
+                        onReWizard = { backStack.add(Screen.Wizard(fromSettings = true)) },
+                    )
 
-            is Screen.BookDetail -> BookDetailScreen(
-                workId = screen.workId,
-                onBack = { backStack.removeLastOrNull() },
-                onOpenChapter = { chapterId -> backStack.add(Screen.Synth(screen.workId, chapterId)) },
-                onPlayChapter = { chapterId -> backStack.add(Screen.Player(screen.workId, chapterId)) },
-            )
+                    is Screen.Wizard -> WizardScreen(onDone = {
+                        if (screen.fromSettings) backStack.removeLastOrNull() else {
+                            backStack.clear(); backStack.add(Screen.TextLibrary)
+                        }
+                    })
 
-            is Screen.Synth -> SynthScreen(
-                workId = screen.workId,
-                chapterId = screen.chapterId,
-                onBack = { backStack.removeLastOrNull() },
-                onPlay = {
-                    backStack.add(Screen.Player(screen.workId, screen.chapterId))
-                },
-            )
+                    is Screen.Workbench -> WorkbenchScreen(
+                        workId = screen.workId,
+                        initialChapterId = screen.chapterId,
+                        onBack = { backStack.removeLastOrNull() },
+                        onOpenPlayer = { chapterId -> backStack.add(Screen.Player(screen.workId, chapterId)) },
+                    )
 
-            is Screen.Player -> PlayerScreen(
-                workId = screen.workId,
-                chapterId = screen.chapterId,
-                onBack = { backStack.removeLastOrNull() },
-            )
+                    is Screen.Player -> PlayerScreen(
+                        workId = screen.workId,
+                        chapterId = screen.chapterId,
+                        onBack = { backStack.removeLastOrNull() },
+                    )
+                }
+            }
+        }
+
+        if (isWide) {
+            Row(Modifier.fillMaxSize()) {
+                NavigationRail {
+                    for (entry in Entry.entries) {
+                        NavigationRailItem(
+                            selected = current::class.simpleName == entryRouteClass(entry),
+                            onClick = { switchTo(backStack, entry) },
+                            icon = { Text(entry.label.take(1)) },
+                            label = { Text(entry.label) },
+                        )
+                    }
+                }
+                Box(Modifier.weight(1f)) { body() }
+            }
+        } else {
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f)) { body() }
+                NavigationBar {
+                    for (entry in Entry.entries) {
+                        NavigationBarItem(
+                            selected = current::class.simpleName == entryRouteClass(entry),
+                            onClick = { switchTo(backStack, entry) },
+                            icon = { Text(entry.label.take(1)) },
+                            label = { Text(entry.label) },
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-private fun startScreen(): Screen =
-    if (!SecretStore.hasApiKey()) Screen.Wizard else Screen.Shelf
+private fun entryRouteClass(entry: Entry): String = when (entry) {
+    Entry.TEXT_LIBRARY -> "TextLibrary"
+    Entry.AUDIO_LIBRARY -> "AudioLibrary"
+    Entry.VOICE_LIBRARY -> "VoiceLibrary"
+    Entry.SETTINGS -> "Settings"
+}
+
+private fun switchTo(backStack: MutableList<Screen>, entry: Entry) {
+    // 清掉非入口页，回到对应入口（重复点当前入口=回到该入口根部）
+    backStack.removeAll { it !is Screen.TextLibrary && it !is Screen.AudioLibrary && it !is Screen.VoiceLibrary && it !is Screen.Settings }
+    val target: Screen = when (entry) {
+        Entry.TEXT_LIBRARY -> Screen.TextLibrary
+        Entry.AUDIO_LIBRARY -> Screen.AudioLibrary
+        Entry.VOICE_LIBRARY -> Screen.VoiceLibrary
+        Entry.SETTINGS -> Screen.Settings
+    }
+    if (backStack.lastOrNull() != target) backStack.add(target)
+}
+
+/** 导航栈放在对象里，避免在 Crossfade 重建时丢失 */
+internal object backStackHolder {
+    val stack = mutableStateListOf<Screen>(Screen.TextLibrary)
+}

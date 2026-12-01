@@ -6,6 +6,7 @@ import com.fleeksoft.ksoup.nodes.Element
 import com.yisheng.app.core.model.Chapter
 import com.yisheng.app.core.model.Volume
 import com.yisheng.app.core.model.Work
+import com.yisheng.app.downloader.CatalogData
 import com.yisheng.app.downloader.DownloaderException
 import com.yisheng.app.downloader.NovelSource
 import com.yisheng.app.platform.nowMs
@@ -37,7 +38,7 @@ class BiliNovelSource : NovelSource {
         return parseNovel(actualUrl, id, Ksoup.parse(html))
     }
 
-    override suspend fun getCatalog(work: Work): List<Volume> {
+    override suspend fun getCatalog(work: Work): CatalogData {
         val url = "/novel/${work.id}/catalog"
         val html = pipeline.getText(pipeline.baseUrl + url)
         val doc = Ksoup.parse(html)
@@ -101,9 +102,10 @@ class BiliNovelSource : NovelSource {
 
         resolveMissingChapterUrls(tempVolumes)
 
-        return tempVolumes.map { temp ->
-            Volume(temp.id, work.id, temp.title, temp.order, temp.chapters.toList())
-        }
+        return CatalogData(
+            volumes = tempVolumes.map { Volume(it.id, work.id, it.title, it.order) },
+            chapters = tempVolumes.flatMap { it.chapters },
+        )
     }
 
     /**

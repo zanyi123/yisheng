@@ -29,6 +29,7 @@ import com.yisheng.app.AppRuntime
 import com.yisheng.app.core.bailian.BailianClient
 import com.yisheng.app.getPlatform
 import com.yisheng.app.platform.SecretStore
+import com.yisheng.app.core.store.Repos
 import com.yisheng.app.platform.openUrl
 import com.yisheng.app.ui.AppTopBar
 import kotlinx.coroutines.launch
@@ -134,7 +135,7 @@ fun WizardScreen(onDone: () -> Unit) {
                             try {
                                 val client = BailianClient(keyText, AppRuntime.settings.baseUrl)
                                 client.validateKey()
-                                SecretStore.saveApiKey(keyText)
+                                SecretStore.saveApiKey(com.yisheng.app.core.store.Repos.currentProfileId, keyText)
                                 AppRuntime.saveSettings(AppRuntime.settings.copy(wizardDone = true))
                                 client.close()
                                 onDone()

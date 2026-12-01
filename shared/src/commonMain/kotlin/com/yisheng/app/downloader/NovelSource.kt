@@ -5,6 +5,14 @@ import com.yisheng.app.core.model.Volume
 import com.yisheng.app.core.model.Work
 
 /**
+ * 目录数据：卷列表 + 全书章列表（章带 volumeId，order 即全书顺序）。
+ */
+data class CatalogData(
+    val volumes: List<Volume>,
+    val chapters: List<Chapter>,
+)
+
+/**
  * 正文来源的统一接口（开发文档 8.4）。
  * 其余代码只准 import 本文件，不得 import 下载器的任何实现细节。
  */
@@ -18,8 +26,8 @@ interface NovelSource {
     /** 作品网址 → 作品信息 */
     suspend fun getNovel(url: String): Work
 
-    /** 目录：按卷组织的章节列表（chapters 顺序即全书顺序） */
-    suspend fun getCatalog(work: Work): List<Volume>
+    /** 目录：卷列表 + 按全书顺序排列的章列表 */
+    suspend fun getCatalog(work: Work): CatalogData
 
     /**
      * 章的完整正文，返回还原段落顺序并清理后的内容 HTML

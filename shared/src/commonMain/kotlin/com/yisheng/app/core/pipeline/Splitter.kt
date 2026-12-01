@@ -20,8 +20,9 @@ object Splitter {
     /**
      * 章正文 HTML（下载器 getChapter 的输出）→ 片段列表。
      * 段落 = <p> 元素文本；去注音；引号内外分片段；超长叙述按句切。
+     * 一行"旁白 + 台词 + 旁白"会切成多个片段（附录 C 第 9 条）。
      */
-    fun split(chapterId: String, contentHtml: String): List<Segment> {
+    fun split(workId: String, chapterId: String, contentHtml: String): List<Segment> {
         val body = Ksoup.parseBodyFragment(contentHtml).body()
         val paragraphs = body.childNodes()
             .filterIsInstance<Element>()
@@ -43,6 +44,7 @@ object Splitter {
                         Segment(
                             id = "${chapterId}_s$order",
                             chapterId = chapterId,
+                            workId = workId,
                             order = order,
                             kind = kind,
                             displayText = piece,

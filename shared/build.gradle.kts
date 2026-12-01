@@ -6,6 +6,7 @@ plugins {
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.kotlinSerialization)
+    alias(libs.plugins.ksp)
 }
 
 kotlin {
@@ -52,6 +53,9 @@ kotlin {
             implementation(libs.ktor.clientCore)
             implementation(libs.ktor.clientOkHttp)
             implementation(libs.ksoup)
+            // M1 本地数据库：Room 多平台 + 内置 SQLite 驱动（Apache-2.0，10.11 验证）
+            implementation(libs.androidx.room.runtime)
+            implementation(libs.androidx.sqlite.bundled)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -62,6 +66,9 @@ kotlin {
     }
 }
 
+// Room 编译期处理器按平台分别跑（KSP 多平台）
 dependencies {
     androidRuntimeClasspath(libs.compose.uiTooling)
+    add("kspAndroid", libs.androidx.room.compiler)
+    add("kspJvm", libs.androidx.room.compiler)
 }
