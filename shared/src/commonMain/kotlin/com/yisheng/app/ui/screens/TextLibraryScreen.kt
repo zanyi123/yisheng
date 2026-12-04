@@ -55,6 +55,7 @@ fun TextLibraryScreen(
 ) {
     var addDialog by remember { mutableStateOf(false) }
     var urlText by remember { mutableStateOf("") }
+    var refreshTick by remember { mutableStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var busyText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -131,11 +132,13 @@ fun TextLibraryScreen(
                     items(works, key = { it.id }) { work ->
                         WorkTreeItem(
                             work = work,
+                            refreshKey = refreshTick,
                             onOpenWorkbench = onOpenWorkbench,
                             onDownloadVolume = { volumeId ->
                                 AppRuntime.bgScope.launch {
                                     try {
                                         downloadVolumeChapters(work.id, volumeId)
+                                        refreshTick++
                                     } catch (e: Throwable) {
                                         errorText = "下载中断：${e.message}（已完成的章节已保存，可继续）"
                                     }
@@ -199,11 +202,12 @@ fun TextLibraryScreen(
 @Composable
 private fun WorkTreeItem(
     work: Work,
+    refreshKey: Int,
     onOpenWorkbench: (String, String?) -> Unit,
     onDownloadVolume: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val volumes = androidx.compose.runtime.produceState<List<com.yisheng.app.core.model.Volume>>(emptyList(), work.id) {
+    val volumes = androidx.compose.runtime.produceState<List<com.yisheng.app.core.model.Volume>>(emptyList(), work.id, refreshKey) {
         value = Repos.volumesOf(work.id)
     }.value
 
@@ -298,6 +302,7 @@ private suspend fun downloadVolumeChapters(workId: String, volumeId: String) {
         val html = source.getChapter(chapter)
         Repos.saveChapterContent(chapter, html)
     }
+    AppRuntime.booksVersion.value++
 }
 
 /** TXT 兜底导入：按「第X章/卷/回」标题行切章；没有标题就整本一章 */

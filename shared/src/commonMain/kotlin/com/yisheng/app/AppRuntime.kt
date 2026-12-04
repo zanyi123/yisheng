@@ -27,6 +27,9 @@ object AppRuntime {
     var settings: Settings = Settings(profileId = Repos.DEFAULT_PROFILE_ID)
         private set
 
+    /** 数据变更信号：下载/导入完成后自增，驱动界面重新读库 */
+    val booksVersion = MutableStateFlow(0)
+
     /** 设置就绪信号：启动时 init 完成后置 true */
     val ready = MutableStateFlow(false)
 

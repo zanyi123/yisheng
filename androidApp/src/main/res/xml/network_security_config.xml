@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- DashScope 合成结果的音频下载地址是 http://（OSS），Android 9+ 默认禁明文。
+     放行阿里云系域名（开发文档 4.4/5.3）。 -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">aliyuncs.com</domain>
+    </domain-config>
+</network-security-config>

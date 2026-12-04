@@ -32,6 +32,7 @@ import com.yisheng.app.platform.SecretStore
 import com.yisheng.app.core.store.Repos
 import com.yisheng.app.platform.openUrl
 import com.yisheng.app.ui.AppTopBar
+import com.yisheng.app.ui.rememberTextFilePicker
 import kotlinx.coroutines.launch
 
 private data class WizardStep(val title: String, val desc: String, val url: String)
@@ -155,6 +156,21 @@ fun WizardScreen(onDone: () -> Unit) {
                     } else {
                         Text("验证并开始使用")
                     }
+                }
+                Spacer(Modifier.height(4.dp))
+                val keyFilePicker = rememberTextFilePicker { text ->
+                    if (text != null) {
+                        val k = Regex("sk-[A-Za-z0-9.-]{20,}").find(text)?.value
+                        if (k != null) {
+                            keyText = k
+                            errorText = null
+                        } else {
+                            errorText = "文件里没找到 sk- 开头的 Key"
+                        }
+                    }
+                }
+                TextButton(onClick = { keyFilePicker() }, enabled = !validating) {
+                    Text("从 txt 文件导入 Key（免手输）")
                 }
                 Spacer(Modifier.height(4.dp))
                 TextButton(onClick = onDone, enabled = !validating) {

@@ -12,6 +12,7 @@ fun androidDatabaseBuilder(): RoomDatabase.Builder<AppDatabase> {
     val dbFile = ctx.getDatabasePath("app.db")
     return Room.databaseBuilder<AppDatabase>(ctx, dbFile.absolutePath)
         .setDriver(BundledSQLiteDriver())
+        .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
 }
 
 fun androidDatabaseBuilderForPath(path: String): RoomDatabase.Builder<AppDatabase> {
@@ -19,4 +20,5 @@ fun androidDatabaseBuilderForPath(path: String): RoomDatabase.Builder<AppDatabas
         ?: throw IllegalStateException("AndroidDatabase 需要 Context（MainActivity 里 init）")
     return Room.databaseBuilder<AppDatabase>(ctx, path)
         .setDriver(BundledSQLiteDriver())
+        .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
 }
