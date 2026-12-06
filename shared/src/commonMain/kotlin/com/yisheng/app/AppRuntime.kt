@@ -58,10 +58,10 @@ object AppRuntime {
 
     /**
      * 正文来源（开发文档 8.4：下载器只通过 NovelSource 接口对外）。
-     * 这里是全工程唯一实例化实现类的地方（组合根）。
+     * 按网址路由到对应来源（哔哩轻小说 / なろう，D18）；没有支持的来源返回 null。
      */
-    fun novelSource(): com.yisheng.app.downloader.NovelSource =
-        com.yisheng.app.downloader.bilinovel.BiliNovelSource()
+    fun novelSource(url: String): com.yisheng.app.downloader.NovelSource? =
+        com.yisheng.app.downloader.novelSourceFor(url)
 
     /**
      * 系统声线：没有提取任何声线时兜底用（文档 5.3，系统音色无需复刻）。

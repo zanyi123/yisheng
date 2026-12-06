@@ -36,11 +36,19 @@ class BailianClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val client = HttpClient(OkHttp) {
+        engine {
+            // OkHttp 默认读超时 10 秒，扛不住 LLM 长响应；统一放宽（合成/对齐都可能几十秒）
+            config {
+                callTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
+                writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
         expectSuccess = false
         install(HttpTimeout) {
             connectTimeoutMillis = 15_000
             // 合成可能要几十秒（长文本）
-            requestTimeoutMillis = 120_000
+            requestTimeoutMillis = 180_000
         }
     }
 
@@ -197,7 +205,7 @@ class BailianClient(
                 )
             )
         )
-        val root = postJson("$COMPAT_BASE/compatible-mode/v1/chat/completions", body, baseUrlOverride = COMPAT_HOST)
+        val root = postJson("$COMPAT_HOST/compatible-mode/v1/chat/completions", body)
         return root["choices"]?.jsonArray?.firstOrNull()
             ?.jsonObject?.get("message")?.jsonObject?.get("content")?.jsonPrimitive?.content
             ?: throw BailianException(-1, "大模型响应格式异常")
@@ -205,18 +213,18 @@ class BailianClient(
 
     // ---------- 内部 ----------
 
-    private suspend fun postJson(url: String, body: String, baseUrlOverride: String? = null): JsonObject {
-        val effectiveUrl = if (baseUrlOverride != null) {
-            url.replaceFirst(Regex("^https?://[^/]+"), baseUrlOverride)
-        } else url
-        val response = client.post(effectiveUrl) {
+    private suspend fun postJson(url: String, body: String): JsonObject {
+        val response = client.post(url) {
             header(HttpHeaders.Authorization, "Bearer $apiKey")
             contentType(ContentType.Application.Json)
             setBody(body)
         }
         val status = response.status.value
         val text = response.bodyAsText()
-        if (status !in 200..299) throw parseError(status, text)
+        if (status !in 200..299) {
+            println("[yisheng][http] $status $url :: ${text.take(200)}")
+            throw parseError(status, text)
+        }
         return json.parseToJsonElement(text).jsonObject
     }
 

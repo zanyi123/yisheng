@@ -59,6 +59,10 @@ interface WorkDao {
     @Query("UPDATE works SET stage = :stage WHERE id = :id")
     suspend fun updateStage(id: String, stage: WorkStage)
 
+    /** D19：配对翻译作品；传空串解除配对 */
+    @Query("UPDATE works SET translationWorkId = :translationWorkId WHERE id = :id")
+    suspend fun updateTranslationPair(id: String, translationWorkId: String)
+
     @Query("DELETE FROM works WHERE id = :id")
     suspend fun delete(id: String)
 }
@@ -148,6 +152,10 @@ interface SegmentDao {
 
     @Query("DELETE FROM segments WHERE tagId = :tagId")
     suspend fun clearTag(tagId: String)
+
+    /** D19：手动修正某片段的翻译文字 */
+    @Query("UPDATE segments SET translationText = :text WHERE id = :id")
+    suspend fun updateTranslationText(id: String, text: String)
 }
 
 @Dao

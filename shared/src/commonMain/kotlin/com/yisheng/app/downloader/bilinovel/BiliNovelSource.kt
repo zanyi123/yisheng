@@ -47,7 +47,7 @@ class BiliNovelSource : NovelSource {
 
         // 对齐 Dart 版：先建一个隐式卷（没有卷标题时整本书就是这一卷）
         val tempVolumes = mutableListOf<TempVolume>()
-        var current = TempVolume(id = "v1", title = "", order = 0)
+        var current = TempVolume(id = "${work.id}-v1", title = "", order = 0)
 
         for (item in items) {
             val classes = item.attr("class")
@@ -55,7 +55,7 @@ class BiliNovelSource : NovelSource {
                 classes.contains("chapter-bar") -> {
                     tempVolumes.add(current)
                     current = TempVolume(
-                        id = "v${tempVolumes.size + 1}",
+                        id = "${work.id}-v${tempVolumes.size + 1}",
                         title = item.text(),
                         order = tempVolumes.size,
                     )

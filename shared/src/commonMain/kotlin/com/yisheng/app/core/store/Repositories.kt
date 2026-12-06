@@ -18,9 +18,9 @@ import com.yisheng.app.core.model.VoiceStatus
 import com.yisheng.app.core.model.Volume
 import com.yisheng.app.core.model.Work
 import com.yisheng.app.core.model.WorkStage
+import com.yisheng.app.AppRuntime
 import com.yisheng.app.core.pipeline.Splitter
-import com.yisheng.app.downloader.NovelSource
-import com.yisheng.app.downloader.bilinovel.BiliNovelSource
+import com.yisheng.app.core.pipeline.TranslationAligner
 import com.yisheng.app.platform.appSubDir
 import com.yisheng.app.platform.nowMs
 import kotlinx.coroutines.flow.Flow
@@ -66,12 +66,6 @@ object Repos {
     suspend fun saveSettings(settings: Settings) {
         db.settingsDao().upsert(settings.copy(profileId = currentProfileId))
     }
-
-    // ---------- 正文来源 ----------
-
-    /** 在线下载开关打开时才可用（8.4）。组合根：全工程唯一实例化实现类的地方 */
-    suspend fun novelSource(): NovelSource? =
-        if (loadSettings().onlineDownloadEnabled) BiliNovelSource() else null
 
     // ---------- 文本库 ----------
 
@@ -293,6 +287,98 @@ object Repos {
     suspend fun backToWorkbench(workId: String) {
         db.workDao().updateStage(workId, WorkStage.IN_WORKBENCH)
     }
+
+    // ---------- 双语对齐（D19） ----------
+
+    /** 配对翻译作品（听日文原文、看中文翻译）。传空串解除配对 */
+    suspend fun setTranslationPair(workId: String, translationWorkId: String) {
+        db.workDao().updateTranslationPair(workId, translationWorkId)
+    }
+
+    /** 手动修正某片段的翻译文字（错位修）；传空串恢复自动对齐 */
+    suspend fun setSegmentTranslation(segmentId: String, text: String) {
+        db.segmentDao().updateTranslationText(segmentId, text)
+    }
+
+    /**
+     * 一章全部片段的翻译（播放页显示用，D19）。键=片段 id；没有翻译的不在表里。
+     * 优先级：手动修正 > AI 对齐（每章跑一次，结果落库）> 顺序块自动对齐（AI 失败时兜底）。
+     */
+    suspend fun translationsForChapter(work: Work, chapterId: String): Map<String, String> {
+        val segments = db.segmentDao().byChapter(chapterId)
+        val manual = segments
+            .filter { it.translationText.isNotBlank() }
+            .associate { it.id to it.translationText }
+            .toMutableMap()
+        if (work.translationWorkId.isBlank()) return manual
+
+        val chapter = db.chapterDao().get(chapterId) ?: return manual
+        // 哔哩目录每卷开头的「插图」占位章不参与对齐（无文字内容，会造成错位）
+        val cnChapter = db.chapterDao().byWork(work.translationWorkId)
+            .filter { it.title.trim() != "插图" }
+            .getOrNull(chapter.order) ?: return manual
+
+        if (cnChapter.htmlPath.isBlank()) return manual
+        // 翻译章可能从没打开过工作台；切分幂等（已切分则直接返回）
+        ensureSegments(work.translationWorkId, cnChapter.id)
+        val cnSegments = db.segmentDao().byChapter(cnChapter.id)
+
+        // 手动修正没有覆盖全章时，跑一次 AI 对齐（结果写进 translationText，之后不再调用）
+        if (manual.size < segments.size) {
+            val ai = runAiAlignment(work.translationWorkId, segments, cnSegments)
+            if (ai != null && ai.isNotEmpty()) {
+                for ((segId, text) in ai) {
+                    db.segmentDao().updateTranslationText(segId, text)
+                }
+                val merged = ai.toMutableMap()
+                for ((id, t) in manual) merged[id] = t // 手动修正优先
+                return merged
+            }
+        }
+
+        // 回落：顺序块自动对齐（手动修正仍优先）
+        for ((id, t) in TranslationAligner.chapterTranslations(segments, cnSegments)) {
+            manual.putIfAbsent(id, t)
+        }
+        return manual
+    }
+
+    /**
+     * AI 段落对齐：把两版段落列表交给大模型。成功返回 片段id→中文（可部分）；
+     * 无 Key / 网络失败 / 解析失败返回 null（调用方回落自动对齐）。
+     */
+    private suspend fun runAiAlignment(
+        translationWorkId: String,
+        jpSegments: List<Segment>,
+        cnSegments: List<Segment>,
+    ): Map<String, String>? {
+        val client = AppRuntime.client() ?: return null
+        return try {
+            val jpParas = paragraphsOf(jpSegments)
+            val cnParas = paragraphsOf(cnSegments)
+            if (jpParas.isEmpty() || cnParas.isEmpty()) return null
+            val raw = client.chat(
+                system = "你是排版对齐助手，只输出 JSON 数组本身。",
+                user = TranslationAligner.alignmentPrompt(jpParas, cnParas),
+                model = AppRuntime.settings.llmModel,
+            )
+            val mapping = TranslationAligner.parseAiAlignment(raw)
+            if (mapping.isEmpty()) return null
+            TranslationAligner.translationsFromMapping(jpSegments, cnSegments, mapping)
+        } catch (e: Throwable) {
+            println("[yisheng][ai-align] 失败: ${e::class.simpleName}: ${e.message}")
+            null
+        }
+    }
+
+    /** 按段落号分块取整段文字（块内按 order 拼接），序号=列表位置=段落号 */
+    private fun paragraphsOf(segments: List<Segment>): List<String> =
+        segments.sortedBy { it.order }
+            .groupBy { it.paragraphIndex }
+            .map { (_, segs) -> segs.sortedBy { it.order }.joinToString("") { it.displayText } }
+
+    /** 文本库全部作品（配对翻译源的选择列表用） */
+    suspend fun allWorks(): List<Work> = db.workDao().all(currentProfileId)
 
     // ---------- 声线库 ----------
 

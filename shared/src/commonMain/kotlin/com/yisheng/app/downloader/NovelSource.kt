@@ -3,6 +3,8 @@ package com.yisheng.app.downloader
 import com.yisheng.app.core.model.Chapter
 import com.yisheng.app.core.model.Volume
 import com.yisheng.app.core.model.Work
+import com.yisheng.app.downloader.bilinovel.BiliNovelSource
+import com.yisheng.app.downloader.narou.NarouSource
 
 /**
  * 目录数据：卷列表 + 全书章列表（章带 volumeId，order 即全书顺序）。
@@ -39,3 +41,13 @@ interface NovelSource {
 
 /** 下载器对外的统一错误类型 */
 class DownloaderException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+/** 已接入的来源（开发文档 8.4：整体可移除——删对应来源包、删这里一行） */
+private val registeredSources: List<NovelSource> = listOf(
+    BiliNovelSource(),
+    NarouSource(),
+)
+
+/** 按网址挑来源；没有支持的来源时返回 null */
+fun novelSourceFor(url: String): NovelSource? =
+    registeredSources.firstOrNull { it.supportsUrl(url) }

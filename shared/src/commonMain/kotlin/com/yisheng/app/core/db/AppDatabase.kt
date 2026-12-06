@@ -25,7 +25,7 @@ import com.yisheng.app.core.model.Work
         Settings::class,
         UsageRecord::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)

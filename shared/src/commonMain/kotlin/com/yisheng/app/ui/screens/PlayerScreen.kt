@@ -2,6 +2,7 @@ package com.yisheng.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import com.yisheng.app.core.store.Repos
 import com.yisheng.app.platform.AudioPlayer
 import com.yisheng.app.platform.AudioQueueItem
 import com.yisheng.app.ui.AppTopBar
+import kotlinx.coroutines.launch
 
 /**
  * 播放页（类网易云，开发文档 7.4）：工作台"预览"页签和配音库共用本界面。
@@ -74,6 +76,16 @@ fun PlayerScreen(
         value = cid?.let { id -> Repos.chaptersOfWork(workId).firstOrNull { it.id == id }?.title } ?: "播放"
     }
 
+    // 双语显示（D19）：听日文原文、看中文翻译；错位长按片段手动修正
+    var translationTick by remember { mutableStateOf(0) }
+    var editTarget by remember { mutableStateOf<Segment?>(null) }
+    val translations = androidx.compose.runtime.produceState<Map<String, String>>(
+        emptyMap(), work?.translationWorkId, cid, segments, translationTick,
+    ) {
+        val w = work
+        value = if (w != null && cid != null) Repos.translationsForChapter(w, cid) else emptyMap()
+    }.value
+
     // 只把已合成的段放进队列
     val queue = remember(segments, settings) {
         val playable = segments.filter { it.status == SegmentStatus.READY && it.audioPath.isNotBlank() }
@@ -97,6 +109,7 @@ fun PlayerScreen(
     val currentIndex by player.currentIndex.collectAsState()
     val playing by player.playing.collectAsState()
     val listState = rememberLazyListState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     // 当前段滚到中间
     LaunchedEffect(currentIndex) {
@@ -135,15 +148,19 @@ fun PlayerScreen(
                     val isCurrent = currentSegmentOrder() == segment.order
                     val inQueue = queue.any { it.second.order == segment.order }
                     val tagName = segment.tagId?.let { id -> tags.firstOrNull { it.id == id }?.displayName }
+                    val cn = translations[segment.id].orEmpty()
                     item(key = segment.id) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 24.dp, vertical = 6.dp)
-                                .clickable {
-                                    queue.firstOrNull { it.second.order == segment.order }
-                                        ?.let { player.seekTo(it.first.order) }
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        queue.firstOrNull { it.second.order == segment.order }
+                                            ?.let { player.seekTo(it.first.order) }
+                                    },
+                                    onLongClick = { editTarget = segment },
+                                )
                                 .then(
                                     if (isCurrent) Modifier.background(
                                         MaterialTheme.colorScheme.primaryContainer,
@@ -160,7 +177,7 @@ fun PlayerScreen(
                                     )
                                 }
                                 Text(
-                                    text = segment.displayText,
+                                    text = cn.ifBlank { segment.displayText },
                                     style = if (isCurrent) MaterialTheme.typography.titleMedium
                                     else MaterialTheme.typography.bodyLarge,
                                     textAlign = TextAlign.Center,
@@ -171,6 +188,20 @@ fun PlayerScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                if (cn.isNotBlank()) {
+                                    // 有翻译时原文小字保留（听日文、看中文）
+                                    Text(
+                                        text = segment.displayText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center,
+                                        color = when {
+                                            isCurrent -> MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f)
+                                            inQueue -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                            else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                             }
                         }
                     }
@@ -215,4 +246,46 @@ fun PlayerScreen(
             Spacer(Modifier.height(8.dp))
         }
     }
+
+    // 改翻译（D19 错位修正）：传空串恢复自动对齐
+    if (editTarget != null) {
+        val target = editTarget!!
+        var text by remember(target.id) { mutableStateOf(translations[target.id] ?: target.displayText) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { editTarget = null },
+            title = { Text("修改翻译") },
+            text = {
+                Column {
+                    Text(
+                        "原文：${segmentOriginalText(segments, target.id)}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    androidx.compose.material3.OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                    )
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    editTarget = null
+                    val t = text
+                    scope.launch {
+                        Repos.setSegmentTranslation(target.id, t.trim())
+                        translationTick++
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { editTarget = null }) { Text("取消") }
+            },
+        )
+    }
 }
+
+/** 查片段原文（编辑对话框显示用） */
+private fun segmentOriginalText(segments: List<Segment>, id: String): String =
+    segments.firstOrNull { it.id == id }?.displayText.orEmpty()

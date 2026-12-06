@@ -65,6 +65,8 @@ data class Work(
     val createdAt: Long = 0L,
     /** 当前阶段：文本库 / 工作台进行中 / 已入配音库 */
     val stage: WorkStage = WorkStage.IN_TEXT_LIBRARY,
+    /** 配对的翻译作品 id（D19：本作品出音频，翻译作品出显示文字）。空 = 没配对 */
+    val translationWorkId: String = "",
 )
 
 /** 卷 */
@@ -129,6 +131,8 @@ data class Segment(
     val status: SegmentStatus = SegmentStatus.PENDING,
     /** 用户确认过。批量重合成时不被覆盖 */
     val locked: Boolean = false,
+    /** 手动修正的翻译文字（D19）。空 = 用配对作品按序对齐的结果 */
+    val translationText: String = "",
 )
 
 /** 片段类型。MONOLOGUE 由用户或 AI 从 NARRATION 改成 */

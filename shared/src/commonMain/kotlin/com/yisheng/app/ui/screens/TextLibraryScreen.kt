@@ -1,6 +1,7 @@
 package com.yisheng.app.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +15,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
@@ -69,8 +72,8 @@ fun TextLibraryScreen(
         errorText = null
         scope.launch {  // 目录拉取需要 busy 状态反馈，保留页面作用域
             try {
-                val source = AppRuntime.novelSource()
-                    ?: throw DownloaderException("在线下载已关闭（设置里可打开），请导入 TXT")
+                val source = AppRuntime.novelSource(url)
+                    ?: throw DownloaderException("没有支持这个网址的来源：目前支持哔哩轻小说（bilinovel.com）和小説家になろう（syosetu.com）")
                 val work = source.getNovel(url)
                 val catalog = source.getCatalog(work)
                 Repos.importWork(work, catalog.volumes, catalog.chapters)
@@ -159,7 +162,7 @@ fun TextLibraryScreen(
             text = {
                 Column {
                     Text(
-                        "粘贴哔哩轻小说的作品网址（如 https://www.bilinovel.net/novel/xxxx.html），App 会下载目录结构。",
+                        "粘贴作品网址，App 会下载目录结构。支持：哔哩轻小说（https://www.bilinovel.net/novel/xxxx.html）、小説家になろう（https://ncode.syosetu.com/nxxxx/，日文原文）。",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Spacer(Modifier.height(8.dp))
@@ -200,6 +203,7 @@ fun TextLibraryScreen(
 
 /** 一部作品的可展开树：卷 → 章（显示标注/合成状态） */
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun WorkTreeItem(
     work: Work,
     refreshKey: Int,
@@ -207,11 +211,20 @@ private fun WorkTreeItem(
     onDownloadVolume: (String) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var pairDialog by remember { mutableStateOf(false) }
+    var deleteDialog by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val volumes = androidx.compose.runtime.produceState<List<com.yisheng.app.core.model.Volume>>(emptyList(), work.id, refreshKey) {
         value = Repos.volumesOf(work.id)
     }.value
 
-    Card(Modifier.fillMaxWidth().clickable { expanded = !expanded }) {
+    Card(
+        Modifier.fillMaxWidth().combinedClickable(
+            onClick = { expanded = !expanded },
+            onLongClick = { menuOpen = true },
+        )
+    ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -249,7 +262,89 @@ private fun WorkTreeItem(
                 }
             }
         }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            DropdownMenuItem(
+                text = { Text(if (work.translationWorkId.isBlank()) "配对翻译源…" else "更换配对翻译源…") },
+                onClick = { menuOpen = false; pairDialog = true },
+            )
+            if (work.translationWorkId.isNotBlank()) {
+                DropdownMenuItem(
+                    text = { Text("取消配对") },
+                    onClick = {
+                        menuOpen = false
+                        scope.launch {
+                            Repos.setTranslationPair(work.id, "")
+                            AppRuntime.booksVersion.value++
+                        }
+                    },
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("删除作品") },
+                onClick = { menuOpen = false; deleteDialog = true },
+            )
+        }
     }
+
+    if (pairDialog) {
+        PairTranslationDialog(
+            current = work,
+            onDismiss = { pairDialog = false },
+            onPick = { targetId ->
+                pairDialog = false
+                scope.launch {
+                    Repos.setTranslationPair(work.id, targetId)
+                    AppRuntime.booksVersion.value++
+                }
+            },
+        )
+    }
+    if (deleteDialog) {
+        AlertDialog(
+            onDismissRequest = { deleteDialog = false },
+            title = { Text("删除作品") },
+            text = { Text("「${work.title}」的目录、标注和配音记录都会删除，无法恢复。确定？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleteDialog = false
+                    scope.launch {
+                        Repos.deleteWork(work.id)
+                        AppRuntime.booksVersion.value++
+                    }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleteDialog = false }) { Text("取消") } },
+        )
+    }
+}
+
+/** 配对翻译源（D19）：从其他作品里选一部当显示文字来源 */
+@Composable
+private fun PairTranslationDialog(current: Work, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val candidates = androidx.compose.runtime.produceState<List<Work>>(emptyList()) {
+        value = Repos.allWorks().filter { it.id != current.id }
+    }.value
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("配对翻译源") },
+        text = {
+            Column {
+                Text(
+                    "「${current.title}」合成用的原文不变，播放和预览时显示所选作品的文字（按章和段落顺序对齐，错位可在播放页长按片段修正）。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Spacer(Modifier.height(8.dp))
+                if (candidates.isEmpty()) Text("没有其他作品。先把中文翻译版导入文本库。")
+                for (w in candidates.take(12)) {
+                    TextButton(onClick = { onPick(w.id) }) {
+                        Text("${w.title}（${w.siteId}）", modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /** 章进度摘要（文本库树显示） */
@@ -293,11 +388,14 @@ private fun VolumeChapters(workId: String, volumeId: String, onOpenChapter: (Str
     }
 }
 
-/** 下载一卷里所有未下载的章（下载器内部自带限速） */
+/** 下载一卷里所有未下载的章（下载器内部自带限速；来源按作品网址路由） */
 private suspend fun downloadVolumeChapters(workId: String, volumeId: String) {
-    val source = AppRuntime.novelSource()
-        ?: throw DownloaderException("在线下载已关闭（设置里可打开）")
     val chapters = Repos.chaptersOf(volumeId).filter { it.htmlPath.isBlank() }
+    if (chapters.isEmpty()) return
+    val work = Repos.getWork(workId)
+        ?: throw DownloaderException("作品不存在：$workId")
+    val source = AppRuntime.novelSource(work.sourceUrl)
+        ?: throw DownloaderException("没有支持这个作品的来源：${work.sourceUrl}")
     for (chapter in chapters) {
         val html = source.getChapter(chapter)
         Repos.saveChapterContent(chapter, html)
