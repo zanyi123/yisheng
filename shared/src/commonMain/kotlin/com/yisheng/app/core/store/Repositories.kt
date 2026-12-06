@@ -494,6 +494,19 @@ object Repos {
         db.characterDao().updateStylePrompt(tagId, stylePrompt.trim().take(20))
     }
 
+    /** M3 完成标准 4：清理音频缓存，保留标注与锁定状态（续做合成可全部重出） */
+    suspend fun cleanupAudioCache(workId: String) {
+        for (ch in db.chapterDao().byWork(workId)) {
+            for (seg in db.segmentDao().byChapter(ch.id)) {
+                if (seg.audioPath.isBlank()) continue
+                try { java.io.File(seg.audioPath).delete() } catch (_: Throwable) {}
+                db.segmentDao().update(
+                    seg.copy(audioPath = "", durationMs = 0, status = if (seg.tagId != null) SegmentStatus.TAGGED else SegmentStatus.PENDING)
+                )
+            }
+        }
+    }
+
     /** 重生成候选列表（M2 完成标准 4，最多 3 个） */
     suspend fun setCandidates(segmentId: String, candidatesJson: String) {
         val seg = db.segmentDao().get(segmentId) ?: return
