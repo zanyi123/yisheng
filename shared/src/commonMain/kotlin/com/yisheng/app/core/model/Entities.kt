@@ -133,6 +133,14 @@ data class Segment(
     val locked: Boolean = false,
     /** 手动修正的翻译文字（D19）。空 = 用配对作品按序对齐的结果 */
     val translationText: String = "",
+    /** 静音段（只有标点的台词，如「……」）：不合成、不用标注（附录 A.4） */
+    val silent: Boolean = false,
+    /** AI 建议的说话人名（未确认）。确认后清空，tagId 落定 */
+    val suggestedSpeaker: String = "",
+    /** AI 建议的依据（一句话，界面上给用户判断用） */
+    val suggestionReason: String = "",
+    /** 句首拟声（附录 B：sighing/laughing/giggles/gasp/clears throat/cough） */
+    val sfx: String = "",
 )
 
 /** 片段类型。MONOLOGUE 由用户或 AI 从 NARRATION 改成 */
@@ -154,6 +162,8 @@ data class Character(
     val voiceId: String = "",
     /** 标签栏里的排序 */
     val sortOrder: Int = 0,
+    /** 语气设定（附录 B.1）：不超过 20 字，该标签的片段合成时都带上，M2 起使用 */
+    val stylePrompt: String = "",
 )
 
 /**

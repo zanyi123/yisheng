@@ -120,6 +120,10 @@ interface CharacterDao {
     @Query("UPDATE characters SET voiceId = :voiceId WHERE id = :id")
     suspend fun bindVoice(id: String, voiceId: String)
 
+    /** M2 语气设定（附录 B.1）：更新标签的语气设定 */
+    @Query("UPDATE characters SET stylePrompt = :stylePrompt WHERE id = :id")
+    suspend fun updateStylePrompt(id: String, stylePrompt: String)
+
     @Query("DELETE FROM characters WHERE id = :id")
     suspend fun delete(id: String)
 }
@@ -156,6 +160,42 @@ interface SegmentDao {
     /** D19：手动修正某片段的翻译文字 */
     @Query("UPDATE segments SET translationText = :text WHERE id = :id")
     suspend fun updateTranslationText(id: String, text: String)
+
+    /** M2 AI 标注：写入一条建议（含情绪等，tagId 保持空、tagSource=AI_SUGGESTED） */
+    @Query(
+        "UPDATE segments SET suggestedSpeaker = :speaker, suggestionReason = :reason, " +
+            "confidence = :confidence, emotion = :emotion, intensity = :intensity, " +
+            "pace = :pace, tone = :tone, sfx = :sfx, tagSource = 'AI_SUGGESTED' WHERE id = :id"
+    )
+    suspend fun updateSuggestion(
+        id: String, speaker: String, reason: String, confidence: Float,
+        emotion: String, intensity: Int, pace: String, tone: String, sfx: String,
+    )
+
+    /** M2 AI 标注：静音段（不合成、不用标注） */
+    @Query("UPDATE segments SET silent = 1 WHERE id = :id")
+    suspend fun markSilent(id: String)
+
+    /** M2 情绪标注：改情绪/强度/语速并把该段重置为待合成（附录 B：只重合成这一段） */
+    @Query(
+        "UPDATE segments SET emotion = :emotion, intensity = :intensity, pace = :pace, " +
+            "status = 'PENDING', audioPath = '', durationMs = 0 WHERE id = :id"
+    )
+    suspend fun updateEmotion(id: String, emotion: String, intensity: Int, pace: String)
+
+    /** 用户确认建议：贴标签 + AI_CONFIRMED + 清空建议字段 */
+    @Query(
+        "UPDATE segments SET tagId = :tagId, tagSource = 'AI_CONFIRMED', " +
+            "suggestedSpeaker = '', suggestionReason = '' WHERE id = :id"
+    )
+    suspend fun confirmSuggestion(id: String, tagId: String)
+
+    /** 用户忽略建议：清空建议字段、回到未标注 */
+    @Query(
+        "UPDATE segments SET suggestedSpeaker = '', suggestionReason = '', " +
+            "tagSource = NULL, confidence = NULL WHERE id = :id"
+    )
+    suspend fun dismissSuggestion(id: String)
 }
 
 @Dao
@@ -172,6 +212,9 @@ interface VoiceDao {
     @Query("SELECT * FROM voices WHERE id = :id")
     suspend fun get(id: String): Voice?
 
+    @Query("DELETE FROM voices WHERE profileId = :profileId")
+    suspend fun deleteByProfile(profileId: String)
+
     @Query("UPDATE voices SET displayName = :name WHERE id = :id")
     suspend fun rename(id: String, name: String)
 
@@ -186,6 +229,9 @@ interface SettingsDao {
 
     @Query("SELECT * FROM settings WHERE profileId = :profileId")
     suspend fun get(profileId: String): Settings?
+
+    @Query("DELETE FROM settings WHERE profileId = :profileId")
+    suspend fun deleteByProfile(profileId: String)
 }
 
 @Dao
@@ -195,4 +241,7 @@ interface UsageDao {
 
     @Query("SELECT * FROM usage WHERE profileId = :profileId ORDER BY time DESC")
     suspend fun byProfile(profileId: String): List<UsageRecord>
+
+    @Query("DELETE FROM usage WHERE profileId = :profileId")
+    suspend fun deleteByProfile(profileId: String)
 }

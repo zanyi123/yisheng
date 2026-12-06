@@ -79,6 +79,8 @@ fun PlayerScreen(
     // 双语显示（D19）：听日文原文、看中文翻译；错位长按片段手动修正
     var translationTick by remember { mutableStateOf(0) }
     var editTarget by remember { mutableStateOf<Segment?>(null) }
+    var menuTarget by remember { mutableStateOf<Segment?>(null) }
+    var regenBusy by remember { mutableStateOf(false) }
     val translations = androidx.compose.runtime.produceState<Map<String, String>>(
         emptyMap(), work?.translationWorkId, cid, segments, translationTick,
     ) {
@@ -159,7 +161,7 @@ fun PlayerScreen(
                                         queue.firstOrNull { it.second.order == segment.order }
                                             ?.let { player.seekTo(it.first.order) }
                                     },
-                                    onLongClick = { editTarget = segment },
+                                    onLongClick = { menuTarget = segment },
                                 )
                                 .then(
                                     if (isCurrent) Modifier.background(
@@ -244,6 +246,50 @@ fun PlayerScreen(
                 }) { Text("⏭", style = MaterialTheme.typography.titleLarge) }
             }
             Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    // 长按菜单：重生成（3 候选）/ 候选切换 / 改翻译
+    menuTarget?.let { seg ->
+        androidx.compose.material3.DropdownMenu(
+            expanded = menuTarget?.id == seg.id,
+            onDismissRequest = { menuTarget = null },
+        ) {
+            val candidates = Repos.parseCandidates(seg.candidatesJson)
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text(if (regenBusy) "重生成中…" else "重生成（3 个候选）") },
+                onClick = {
+                    menuTarget = null
+                    val client = AppRuntime.client()
+                    if (client == null) {
+                        editTarget = null
+                        // 无 Key：忽略
+                    } else {
+                        regenBusy = true
+                        scope.launch {
+                            AppRuntime.orchestrator.regenerateSegment(workId, cid ?: "", seg.id, client, AppRuntime.settings)
+                            regenBusy = false
+                            translationTick++
+                        }
+                    }
+                },
+            )
+            if (candidates.size > 1) {
+                candidates.forEachIndexed { idx, path ->
+                    val isCurrent = seg.audioPath == path
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text("候选 ${idx + 1}" + if (isCurrent) " ✓" else "") },
+                        onClick = {
+                            menuTarget = null
+                            scope.launch { Repos.switchCandidate(seg.id, path) }
+                        },
+                    )
+                }
+            }
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("改翻译…") },
+                onClick = { menuTarget = null; editTarget = seg },
+            )
         }
     }
 

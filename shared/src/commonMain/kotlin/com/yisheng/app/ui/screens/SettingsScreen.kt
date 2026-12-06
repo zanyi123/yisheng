@@ -20,6 +20,8 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -81,6 +83,138 @@ fun SettingsScreen(
                 TextButton(onClick = { changeKeyDialog = true }) { Text("换 Key") }
                 TextButton(onClick = onReWizard) { Text("重新走向导") }
             }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            SectionTitle("档案")
+            var profiles by remember { mutableStateOf<List<com.yisheng.app.core.model.Profile>>(emptyList()) }
+            val scope2 = androidx.compose.runtime.rememberCoroutineScope()
+            androidx.compose.runtime.LaunchedEffect(AppRuntime.booksVersion.collectAsState().value) {
+                profiles = com.yisheng.app.core.store.Repos.allProfiles()
+            }
+            var newProfileDialog by remember { mutableStateOf(false) }
+            var pinDialog by remember { mutableStateOf(false) }
+            var switchConfirm by remember { mutableStateOf<com.yisheng.app.core.model.Profile?>(null) }
+            var switchPinInput by remember { mutableStateOf("") }
+            var profileError by remember { mutableStateOf<String?>(null) }
+            for (p in profiles) {
+                val isCurrent = p.id == com.yisheng.app.core.store.Repos.currentProfileId
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = p.name + (if (isCurrent) "（当前）" else "") + (if (p.pinHash.isNotBlank()) " 🔒" else ""),
+                        modifier = Modifier.weight(1f),
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (!isCurrent) {
+                        TextButton(onClick = {
+                            if (p.pinHash.isNotBlank()) { switchConfirm = p; switchPinInput = "" }
+                            else scope2.launch {
+                                try { AppRuntime.switchProfile(p.id) } catch (e: Throwable) { profileError = e.message }
+                            }
+                        }) { Text("切换") }
+                        TextButton(onClick = {
+                            scope2.launch {
+                                try {
+                                    com.yisheng.app.core.store.Repos.deleteOtherProfile(p.id)
+                                    profiles = com.yisheng.app.core.store.Repos.allProfiles()
+                                } catch (e: Throwable) { profileError = e.message }
+                            }
+                        }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { newProfileDialog = true }) { Text("+ 新建档案") }
+                TextButton(onClick = { pinDialog = true }) {
+                    Text(if (profiles.firstOrNull { it.id == com.yisheng.app.core.store.Repos.currentProfileId }?.pinHash?.isNotBlank() == true) "取消当前档案密码" else "当前档案设密码")
+                }
+            }
+            profileError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+
+            if (newProfileDialog) {
+                var nameText by remember { mutableStateOf("") }
+                var pinText by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { newProfileDialog = false },
+                    title = { Text("新建档案") },
+                    text = {
+                        Column {
+                            OutlinedTextField(
+                                value = nameText, onValueChange = { nameText = it },
+                                label = { Text("档案名（如：张三的配音）") }, singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = pinText, onValueChange = { pinText = it },
+                                label = { Text("密码（可选，留空不设）") }, singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            scope2.launch {
+                                com.yisheng.app.core.store.Repos.createProfile(nameText, pinText)
+                                AppRuntime.booksVersion.value++
+                                newProfileDialog = false
+                                profiles = com.yisheng.app.core.store.Repos.allProfiles()
+                            }
+                        }) { Text("创建") }
+                    },
+                    dismissButton = { TextButton(onClick = { newProfileDialog = false }) { Text("取消") } },
+                )
+            }
+            switchConfirm?.let { target ->
+                AlertDialog(
+                    onDismissRequest = { switchConfirm = null },
+                    title = { Text("输入「" + target.name + "」的密码") },
+                    text = {
+                        OutlinedTextField(
+                            value = switchPinInput, onValueChange = { switchPinInput = it },
+                            singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            scope2.launch {
+                                try {
+                                    AppRuntime.switchProfile(target.id)
+                                    switchConfirm = null
+                                } catch (e: Throwable) { profileError = "密码不对" }
+                            }
+                        }) { Text("切换") }
+                    },
+                    dismissButton = { TextButton(onClick = { switchConfirm = null }) { Text("取消") } },
+                )
+            }
+            if (pinDialog) {
+                var pinText by remember { mutableStateOf("") }
+                AlertDialog(
+                    onDismissRequest = { pinDialog = false },
+                    title = { Text("当前档案密码") },
+                    text = {
+                        OutlinedTextField(
+                            value = pinText, onValueChange = { pinText = it },
+                            label = { Text("新密码（留空 = 取消密码）") }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            scope2.launch {
+                                com.yisheng.app.core.store.Repos.setProfilePin(com.yisheng.app.core.store.Repos.currentProfileId, pinText)
+                                pinDialog = false
+                                profiles = com.yisheng.app.core.store.Repos.allProfiles()
+                            }
+                        }) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { pinDialog = false }) { Text("取消") } },
+                )
+            }
+
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 
             SectionTitle("模型")

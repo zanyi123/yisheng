@@ -14,6 +14,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +26,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -65,13 +70,55 @@ fun App() {
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val ready by AppRuntime.ready.collectAsState()
+            val pinLocked by AppRuntime.pinLocked.collectAsState()
             LaunchedEffect(Unit) { AppRuntime.init() }
             if (!ready) {
                 Box(Modifier.fillMaxSize()) {}
+            } else if (pinLocked) {
+                PinGate()
             } else {
                 RootNav()
             }
         }
+    }
+}
+
+/** 启动密码门（M2 完成标准 7：当前档案设了密码就先输密码） */
+@Composable
+private fun PinGate() {
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    Column(
+        Modifier.fillMaxSize().padding(32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text("输入密码解锁", style = MaterialTheme.typography.titleLarge)
+        Spacer(Modifier.height(16.dp))
+        androidx.compose.material3.OutlinedTextField(
+            value = pin,
+            onValueChange = { pin = it },
+            label = { Text("密码") },
+            singleLine = true,
+            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+            isError = error != null,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (error != null) {
+            Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(12.dp))
+        androidx.compose.material3.Button(
+            onClick = {
+                scope.launch {
+                    if (!AppRuntime.verifyPin(pin)) error = "密码不对"
+                    else pin = ""
+                }
+            },
+            enabled = pin.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text("解锁") }
     }
 }
 

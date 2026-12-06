@@ -33,10 +33,29 @@ object AppRuntime {
     /** 设置就绪信号：启动时 init 完成后置 true */
     val ready = MutableStateFlow(false)
 
+    /** 当前档案设了密码且本次会话未解锁（M2 完成标准 7：启动时先输密码） */
+    val pinLocked = MutableStateFlow(false)
+
     suspend fun init() {
         Repos.ensureDefaultProfile()
         settings = Repos.loadSettings()
+        pinLocked.value = Repos.currentProfileRow()?.pinHash?.isNotBlank() == true
         ready.value = true
+    }
+
+    /** 校验当前档案密码；通过则解锁本次会话 */
+    suspend fun verifyPin(pin: String): Boolean {
+        val ok = Repos.currentProfileRow()?.pinHash == Repos.pinHashOf(pin)
+        if (ok) pinLocked.value = false
+        return ok
+    }
+
+    /** 切换档案：重载该档案的设置与 Key 视图；目标档案有密码则重新锁定 */
+    suspend fun switchProfile(id: String) {
+        Repos.switchProfileTo(id)
+        settings = Repos.loadSettings()
+        pinLocked.value = Repos.currentProfileRow()?.pinHash?.isNotBlank() == true
+        booksVersion.value++
     }
 
     fun saveSettings(s: Settings) {

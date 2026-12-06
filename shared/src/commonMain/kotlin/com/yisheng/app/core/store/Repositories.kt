@@ -19,11 +19,18 @@ import com.yisheng.app.core.model.Volume
 import com.yisheng.app.core.model.Work
 import com.yisheng.app.core.model.WorkStage
 import com.yisheng.app.AppRuntime
+import com.yisheng.app.core.ai.AnnotationAssistant
 import com.yisheng.app.core.pipeline.Splitter
 import com.yisheng.app.core.pipeline.TranslationAligner
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import com.yisheng.app.platform.appSubDir
 import com.yisheng.app.platform.nowMs
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 
 /**
@@ -57,6 +64,81 @@ object Repos {
         }
         return profile
     }
+
+    // ---------- 档案管理（M2 完成标准 7） ----------
+
+    suspend fun allProfiles(): List<Profile> = db.profileDao().getAll()
+
+    suspend fun currentProfileRow(): Profile? = db.profileDao().get(currentProfileId)
+
+    /** 档案密码哈希（SHA-256，与合成缓存键同款做法） */
+    fun pinHashOf(pin: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("yisheng-pin|$pin".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    suspend fun createProfile(name: String, pin: String?): Profile {
+        val p = Profile(
+            id = "p_${nowMs()}",
+            name = name.trim().ifBlank { "新档案" },
+            pinHash = pin?.takeIf { it.isNotBlank() }?.let { pinHashOf(it) } ?: "",
+            createdAt = nowMs(),
+        )
+        db.profileDao().upsert(p)
+        if (db.settingsDao().get(p.id) == null) {
+            db.settingsDao().upsert(Settings(profileId = p.id))
+        }
+        return p
+    }
+
+    /** 切换档案（界面上目标档案设了密码时应先验证） */
+    suspend fun switchProfileTo(id: String) {
+        db.profileDao().get(id) ?: throw IllegalArgumentException("档案不存在")
+        currentProfileId = id
+    }
+
+    /** 删除档案：清该档案的作品（含文件）、声线、费用与设置；当前使用中的档案不可删 */
+    suspend fun deleteOtherProfile(id: String) {
+        check(id != currentProfileId) { "不能删除当前使用中的档案，请先切换到其他档案" }
+        for (w in db.workDao().all(id)) deleteWork(w.id)
+        db.voiceDao().deleteByProfile(id)
+        db.usageDao().deleteByProfile(id)
+        db.settingsDao().deleteByProfile(id)
+        db.profileDao().delete(id)
+    }
+
+    /** 设置/取消档案密码（pin 为空串或 null = 取消） */
+    suspend fun setProfilePin(profileId: String, pin: String?) {
+        val p = db.profileDao().get(profileId) ?: return
+        db.profileDao().upsert(p.copy(pinHash = pin?.takeIf { it.isNotBlank() }?.let { pinHashOf(it) } ?: ""))
+    }
+
+    // ---------- 发音纠正（M2 完成标准 6，开发文档 5.3 hot_fix） ----------
+
+    /** 读取作品的发音纠正表；无则返回空 JSON 数组 */
+    fun loadHotfix(workId: String): String {
+        val f = java.io.File(workDir(workId), "hotfix.json")
+        if (!f.isFile) return ""
+        return try {
+            val t = f.readText().trim()
+            if (t.startsWith("{")) t else ""
+        } catch (e: Throwable) {
+            ""
+        }
+    }
+
+    /** 保存发音纠正表（词条, 读法）→ hot_fix.pronunciation 结构 */
+    fun saveHotfix(workId: String, entries: List<Pair<String, String>>) {
+        val dir = workDir(workId).apply { mkdirs() }
+        val items = entries
+            .filter { it.first.isNotBlank() && it.second.isNotBlank() }
+            .joinToString(",") { (word, reading) ->
+            """{"word":"${word.replace("\"", "\\\"")}","pinyin":"${reading.replace("\"", "\\\"")}"}"""
+        }
+        java.io.File(dir, "hotfix.json").writeText("""{"pronunciation":[$items]}""")
+    }
+
 
     // ---------- 设置 ----------
 
@@ -277,6 +359,162 @@ object Repos {
     suspend fun setLocked(segmentId: String, locked: Boolean) {
         val seg = db.segmentDao().get(segmentId) ?: return
         db.segmentDao().update(seg.copy(locked = locked))
+    }
+
+    // ---------- AI 辅助标注（M2，附录 A） ----------
+
+    private val TAG_COLORS = listOf(
+        0xFF7E57C2, 0xFF42A5F5, 0xFF66BB6A, 0xFFEF5350, 0xFFFFCA28,
+        0xFFEC407A, 0xFF26A69A, 0xFF5C6BC0, 0xFFFF7043, 0xFF8D6E63,
+    )
+
+    /**
+     * AI 预填标注（附录 A）：静音规则先行，再分批把台词交给大模型判断说话人+情绪，
+     * 写成 AI_SUGGESTED 建议（tagId 不落，用户确认后才落）。
+     * 返回 (写建议数, 静音数)。[onProgress] = (已完成句数, 总句数)。
+     */
+    suspend fun aiSuggestAnnotations(
+        workId: String,
+        chapterId: String,
+        limit: Int = Int.MAX_VALUE,
+        onProgress: suspend (Int, Int) -> Unit = { _, _ -> },
+    ): Pair<Int, Int> {
+        val client = AppRuntime.client()
+            ?: throw IllegalStateException("没有可用的 API Key，请先在向导或设置里导入")
+        val tags = db.characterDao().byWork(workId)
+        val segments = db.segmentDao().byChapter(chapterId).sortedBy { it.order }
+        val tagNames = tags.sortedBy { it.sortOrder }.map { AnnotationAssistant.tagLine(it) }
+
+        // 静音规则先行（附录 A.4）：只有标点的台词直接静音
+        val silentTargets = segments.filter {
+            it.kind != SegmentKind.NARRATION && !it.silent && AnnotationAssistant.isSilent(it.displayText)
+        }
+        for (s in silentTargets) db.segmentDao().markSilent(s.id)
+
+        // 目标：未贴标签且尚无建议的台词（重跑=续跑未处理部分）
+        val targets = segments.filter {
+            it.kind != SegmentKind.NARRATION && !it.silent && it.tagId == null &&
+                it.suggestedSpeaker.isBlank()
+        }.take(limit)
+        if (targets.isEmpty()) return 0 to silentTargets.size
+
+        val system = AnnotationAssistant.systemPrompt(tagNames)
+        val batches = AnnotationAssistant.chunkDialogues(targets)
+        val total = targets.size
+        val doneCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        val suggestedCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        val sem = kotlinx.coroutines.sync.Semaphore(3)
+
+        // 3 路并行（批次互相独立；说话人判断主要靠批内叙述锚点）
+        kotlinx.coroutines.coroutineScope {
+            batches.map { batch ->
+                async {
+                    sem.withPermit {
+                        val lastOrder = batch.last().order
+                        val body = segments.filter { it.order <= lastOrder }.map { seg ->
+                            if (seg.kind == SegmentKind.NARRATION) "旁白：${seg.displayText}"
+                            else {
+                                val idx = batch.indexOfFirst { it.id == seg.id }
+                                if (idx >= 0) "$idx. ${seg.displayText}" else "旁白：${seg.displayText}"
+                            }
+                        }
+                        val ctx = segments.filter { it.order < batch.first().order && it.tagId != null }
+                            .map { seg ->
+                                val name = seg.tagId?.let { tid -> tags.firstOrNull { it.id == tid }?.displayName } ?: "旁白"
+                                "$name：${seg.displayText}"
+                            }
+                        val user = AnnotationAssistant.userPrompt(ctx, body)
+
+                        var suggestions: List<AnnotationAssistant.Suggestion> = emptyList()
+                        repeat(3) {
+                            suggestions = AnnotationAssistant.parseSuggestions(
+                                client.chat(system, user, AppRuntime.settings.llmModel, temperature = 0.15),
+                                batch.size,
+                            )
+                            if (suggestions.isNotEmpty()) return@repeat
+                        }
+                        if (suggestions.isEmpty()) {
+                            val d = doneCounter.addAndGet(batch.size)
+                            onProgress(d, total)
+                            return@withPermit
+                        }
+                        for (sug in suggestions) {
+                            val seg = batch.getOrNull(sug.index) ?: continue
+                            if (sug.speaker == "?") continue // 判断不了的保持未标注（附录 A.4）
+                            db.segmentDao().updateSuggestion(
+                                id = seg.id, speaker = sug.speaker, reason = sug.reason,
+                                confidence = sug.confidence, emotion = sug.emotion,
+                                intensity = sug.intensity, pace = sug.pace,
+                                tone = sug.tone, sfx = sug.sfx,
+                            )
+                            suggestedCounter.addAndGet(1)
+                        }
+                        val d = doneCounter.addAndGet(batch.size)
+                        onProgress(d, total)
+                    }
+                }
+            }.forEach { it.join() }
+        }
+        return suggestedCounter.get() to silentTargets.size
+    }
+
+    /** 用户确认建议：说话人是新名字就顺手建标签（附录 A.4） */
+    suspend fun confirmSuggestion(segmentId: String) {
+        val seg = db.segmentDao().get(segmentId) ?: return
+        if (seg.suggestedSpeaker.isBlank()) return
+        val tags = db.characterDao().byWork(seg.workId)
+        val tag = AnnotationAssistant.matchTag(tags, seg.suggestedSpeaker)
+            ?: newTag(seg.workId, seg.suggestedSpeaker, TAG_COLORS[tags.size % TAG_COLORS.size])
+        db.segmentDao().confirmSuggestion(segmentId, tag.id)
+    }
+
+    /** 一章的建议全部确认 */
+    suspend fun confirmAllSuggestions(chapterId: String) {
+        val pending = db.segmentDao().byChapter(chapterId).filter { it.suggestedSpeaker.isNotBlank() }
+        for (seg in pending) confirmSuggestion(seg.id)
+    }
+
+    /** 忽略建议：回到未标注 */
+    suspend fun dismissSuggestion(segmentId: String) {
+        db.segmentDao().dismissSuggestion(segmentId)
+    }
+
+    /**
+     * 改情绪/强度/语速（附录 B：手动模式就能选）。该段重置为待合成——
+     * 「续做合成」时只重合成这一段（缓存键含情绪，不重复计费）。锁定段不重置。
+     */
+    suspend fun setSegmentEmotion(segmentId: String, emotion: String, intensity: Int, pace: String) {
+        val seg = db.segmentDao().get(segmentId) ?: return
+        if (seg.locked && seg.status == SegmentStatus.READY) return
+        db.segmentDao().updateEmotion(segmentId, emotion, intensity, pace)
+    }
+
+    /** 标签的语气设定（附录 B.1，≤20 字） */
+    suspend fun setTagStylePrompt(tagId: String, stylePrompt: String) {
+        db.characterDao().updateStylePrompt(tagId, stylePrompt.trim().take(20))
+    }
+
+    /** 重生成候选列表（M2 完成标准 4，最多 3 个） */
+    suspend fun setCandidates(segmentId: String, candidatesJson: String) {
+        val seg = db.segmentDao().get(segmentId) ?: return
+        db.segmentDao().update(seg.copy(candidatesJson = candidatesJson))
+    }
+
+    /** 切换到某个候选：把该候选文件设为当前音频 */
+    suspend fun switchCandidate(segmentId: String, path: String) {
+        val f = java.io.File(path)
+        val d = if (f.isFile) com.yisheng.app.core.pipeline.WavUtil.durationMs(f) else 0L
+        val seg = db.segmentDao().get(segmentId) ?: return
+        db.segmentDao().update(seg.copy(audioPath = path, durationMs = d))
+    }
+
+    /** 读取候选列表（JSON 数组 [{"path":...}]） */
+    fun parseCandidates(candidatesJson: String): List<String> = try {
+        kotlinx.serialization.json.Json.parseToJsonElement(candidatesJson)
+            .jsonArray
+            .mapNotNull { it.jsonObject["path"]?.jsonPrimitive?.contentOrNull }
+    } catch (e: Throwable) {
+        emptyList()
     }
 
     /** 确认完成：作品进入配音库 */

@@ -18,6 +18,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -205,6 +210,62 @@ private fun GenerateTab(workId: String, chapterId: String) {
         Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState())
     ) {
         Spacer(Modifier.height(8.dp))
+        // ---- 发音纠正（M2 完成标准 6）----
+        var hotfixOpen by remember { mutableStateOf(false) }
+        var hotfixEntries by remember(workId) {
+            mutableStateOf(parseHotfixEntries(Repos.loadHotfix(workId)))
+        }
+        TextButton(onClick = { hotfixOpen = !hotfixOpen }) {
+            Text(if (hotfixOpen) "收起发音纠正" else "发音纠正（人名/多音字读错的读法）")
+        }
+        if (hotfixOpen) {
+            for ((idx, entry) in hotfixEntries.withIndex()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = entry.first,
+                        onValueChange = { v: String ->
+                            hotfixEntries = hotfixEntries.toMutableList().also { list -> list[idx] = v to list[idx].second }
+                        },
+                        label = { Text("词条") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.2f),
+                    )
+                    OutlinedTextField(
+                        value = entry.second,
+                        onValueChange = { v: String ->
+                            hotfixEntries = hotfixEntries.toMutableList().also { list -> list[idx] = list[idx].first to v }
+                        },
+                        label = { Text("读法（拼音+调）") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        hotfixEntries = hotfixEntries.filterIndexed { i, _ -> i != idx }
+                    }) { Text("删") }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { hotfixEntries = hotfixEntries + ("" to "") }) { Text("+ 加一条") }
+                TextButton(
+                    onClick = {
+                        Repos.saveHotfix(workId, hotfixEntries.filter { it.first.isNotBlank() && it.second.isNotBlank() })
+                        hotfixOpen = false
+                    },
+                    enabled = hotfixEntries.isNotEmpty(),
+                ) { Text("保存") }
+            }
+            Text(
+                "保存后重新合成的段落按纠正读法发音（已合成的段落需长按片段重生成）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
         Text("合成范围", style = MaterialTheme.typography.titleSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (option in listOf("本章", "本卷", "全部未生成的")) {
@@ -378,4 +439,17 @@ private fun ConfirmCompleteButton(workId: String) {
             )
         }
     }
+}
+
+
+/** 解析发音纠正表 JSON（[{"word":..,"pinyin":..}]） */
+internal fun parseHotfixEntries(raw: String): List<Pair<String, String>> = try {
+    val arr = kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonArray
+    arr.mapNotNull { el ->
+        val o = el.jsonObject
+        val w = o["word"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+        w to (o["pinyin"]?.jsonPrimitive?.contentOrNull ?: "")
+    }
+} catch (e: Throwable) {
+    emptyList()
 }

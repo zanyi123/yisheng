@@ -28,7 +28,22 @@ object DatabaseProvider {
         }
     }
 
-    private val MIGRATIONS = arrayOf<Migration>(MIGRATION_1_2)
+    /** 手写迁移（M2 AI 标注：静音段、说话人建议、依据、句首拟声；标签语气设定） */
+    private val MIGRATION_2_3 = object : Migration(2, 3) {
+        override fun migrate(connection: SQLiteConnection) {
+            for (sql in listOf(
+                "ALTER TABLE segments ADD COLUMN silent INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE segments ADD COLUMN suggestedSpeaker TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE segments ADD COLUMN suggestionReason TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE segments ADD COLUMN sfx TEXT NOT NULL DEFAULT ''",
+                "ALTER TABLE characters ADD COLUMN stylePrompt TEXT NOT NULL DEFAULT ''",
+            )) {
+                connection.prepare(sql).use { it.step() }
+            }
+        }
+    }
+
+    private val MIGRATIONS = arrayOf<Migration>(MIGRATION_1_2, MIGRATION_2_3)
 
     fun get(): AppDatabase {
         return database ?: synchronized(this) {
