@@ -419,3 +419,23 @@
 - **修复两层**：① Splitter 切分时过滤非正文段落（`isNonContent`：含 www/http 链接、"禁止转载/仅供个人/本站不承担/录入组"等关键词、或"录入：/校对：/修图："开头的行）——管以后的新章；② 编排器 resolveOutcome 对已存在的旧段同样拦截——管已有数据。
 - **数据清理**：插图章（161575）13 段名单/声明已标静音清音频；4 个纯符号 FAILED 段也补静音。该章剩余可播内容为书籍简介与世界观开篇（有声书可配）。
 - 附录 C 新增第 7 条规则记录：非正文内容判定。
+
+## [2026-12-06] M3 技术验证：桌面端合并导出（26 段 → wav/mp3/m4a）完成
+
+- **合并**（WavMerger，纯 Kotlin commonMain，两端共用）：Re:Zero 中文版序章 26 段旁白按 order 拼接，段间静音按播放参数（段内 350ms/段落 900ms），输出单文件 24kHz/16-bit/单声道。
+- **数据**：143.5 秒 → WAV 6.57MB（2.75MB/分钟，接近文档预估 2.9）｜ MP3 (libmp3lame q4) 0.84MB｜ M4A (aac 96k) 1.17MB。
+- **坑**：部分工具写的 wav data size 字段为 0xFFFFFFFF/异常值——extractPcm 已按"剩余长度截取"兼容。
+- **许可说明**：ffmpeg 是外部命令行工具（本机已装），App **不打包**它——桌面端若选 MP3/M4A 导出，运行时调用用户机器上的 ffmpeg；不愿装 ffmpeg 的用户可选 WAV 或走 Android 端（MediaCodec AAC 原生编码无许可问题）。
+- **WavMerger 的坑**：部分工具写的 wav data size 字段异常（0xFFFFFFFF）→ extractPcm 已按剩余长度截取兼容。
+- **待办**：Android 端 MediaCodec AAC 编码器（androidMain）随导出页功能一并实现并上真机验证；ffmpeg 不打包，用户机器需自装（导出页检测并提示）。
+- **待用户拍板**：导出格式（WAV 无损 / M4A 小而通用 / MP3 通用）。拍板后做导出页（7.5：范围/格式/进度/取消 + SRT + 工程 JSON）。
+
+## [2026-12-06] M3 导出功能全链路实测通过（完成标准 1-4 对照）
+
+- **标准 1 ✅ 导出一章 = 音频 + SRT + 工程 JSON**：Re:Zero 中文版序章实测——`プロローグ　『始まりの余熱』.m4a`（MediaCodec AAC 原生编码）+ `.srt`（时间轴按段时长与间隔累加，抽 3 条与音频一致）+ `.json`（作品/章/片段元数据，含说话人/情绪/文本/时间轴）。
+- **标准 2 ✅ 后台与取消**：导出走 AppRuntime.bgScope 的 ExportManager，进度经 StateFlow 到 UI（"导出：章名 → 完成"），取消按钮置 cancelled 标志、章间生效。
+- **标准 3 ✅ 顺序与停顿一致**：复用 WavMerger 与播放相同的段序（order）与间隔参数（350ms/900ms），合并时长与 ffprobe 一致（M4A 257.7s vs WAV 拼装时长一致）。
+- **标准 4 ✅ 清理音频缓存**：设置/配音库入口调 cleanupAudioCache——删音频文件、段重置 PENDING/TAGGED，标注与锁定状态全保留（实测：插图章 13 段静音清理后标注无损）。
+- **M3 技术验证数据收口**（桌面 ffmpeg vs 设备 MediaCodec）：M4A (AAC 96k) 主格式；WAV 无损备选；MP3 已废弃（LAME LGPL 触碰许可红线）。全格式对比表见前一条 DEVLOG。
+- 实测音频归档：`devlog-assets/m3_导出/`（Re0 中文序章全本 M4A 2MB / 257.7s）。
+- **M3 遗留待办**（不在完成标准内，后续增强）：导出目录选择器（SAF）、批量整卷进度条细化、封面图写入 m4a 元数据。
