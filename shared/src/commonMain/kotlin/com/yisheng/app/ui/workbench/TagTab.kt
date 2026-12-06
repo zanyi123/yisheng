@@ -4,6 +4,8 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -77,11 +82,62 @@ fun TagTab(workId: String, chapterId: String) {
     val segmentBounds = remember { mutableMapOf<String, Rect>() }
     val tagBounds = remember { mutableMapOf<String, Rect>() }
 
-    val dialogueList = segments.filter { it.kind != SegmentKind.NARRATION }
+    val dialogueList = segments.filter { it.kind != SegmentKind.NARRATION && !it.silent }
     val taggedCount = dialogueList.count { it.tagId != null }
-    val displayList = if (onlyUntagged) {
-        segments.filter { it.kind != SegmentKind.NARRATION && it.tagId == null }
-    } else segments
+    val suggestionCount = dialogueList.count { it.suggestedSpeaker.isNotBlank() }
+    var multiSelect by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var filterTagId by remember { mutableStateOf<String?>(null) }
+    var filterMenu by remember { mutableStateOf(false) }
+    var aiBusy by remember { mutableStateOf(false) }
+    var aiProgress by remember { mutableStateOf("") }
+    var aiError by remember { mutableStateOf<String?>(null) }
+    var confirmTarget by remember { mutableStateOf<com.yisheng.app.core.model.Segment?>(null) }
+    var confirmAllJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var emotionTarget by remember { mutableStateOf<com.yisheng.app.core.model.Segment?>(null) }
+    var styleEditTag by remember { mutableStateOf<com.yisheng.app.core.model.Character?>(null) }
+    val workSiteId = androidx.compose.runtime.produceState("", workId) {
+        value = Repos.getWork(workId)?.siteId.orEmpty()
+    }.value
+
+    fun runAiPrefill() {
+        aiBusy = true
+        aiError = null
+        aiProgress = "AI 正在判断说话人和情绪…"
+        scope.launch {
+            try {
+                val (n, silent) = Repos.aiSuggestAnnotations(workId, chapterId) { done, total ->
+                    aiProgress = "AI 判断中… $done / $total 句"
+                }
+                aiProgress = "完成：建议 $n 条${if (silent > 0) "，静音 $silent 段" else ""}"
+            } catch (e: Throwable) {
+                aiError = e.message ?: "AI 预填失败"
+                aiProgress = ""
+            } finally {
+                aiBusy = false
+            }
+        }
+    }
+
+    val displayList = sequence {
+        var list = segments.filter { it.kind != SegmentKind.NARRATION && !it.silent }
+        if (onlyUntagged) list = list.filter { it.tagId == null }
+        filterTagId?.let { ft -> list = list.filter { it.tagId == ft } }
+        yieldAll(list)
+    }.toList()
+
+    // ---- 批量操作（M2 完成标准 5）：多选片段一次贴同一标签 ----
+    fun toggleSelect(segmentId: String) {
+        selectedIds = if (segmentId in selectedIds) selectedIds - segmentId else selectedIds + segmentId
+    }
+
+    fun pasteBatch(tagId: String) {
+        scope.launch {
+            for (id in selectedIds) Repos.tagSegment(id, tagId)
+            selectedIds = emptySet()
+            multiSelect = false
+        }
+    }
 
     fun pasteTag(segmentId: String, tagId: String) {
         scope.launch { Repos.tagSegment(segmentId, tagId) }
@@ -110,6 +166,7 @@ fun TagTab(workId: String, chapterId: String) {
                         onClick = {
                             val segId = selectedSegmentId
                             if (segId != null) pasteTag(segId, tag.id)
+                            else styleEditTag = tag // 没选片段时点标签 = 编辑语气设定（7.3）
                         },
                         onPositioned = { tagBounds[tag.id] = it },
                         onDragStart = {
@@ -130,10 +187,90 @@ fun TagTab(workId: String, chapterId: String) {
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("已标注 $taggedCount / ${dialogueList.size}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "已标注 $taggedCount / ${dialogueList.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 Spacer(Modifier.weight(1f))
+                TextButton(
+                    onClick = { confirmAllJob = scope.launch { Repos.confirmAllSuggestions(chapterId) } },
+                    enabled = suggestionCount > 0 && !aiBusy,
+                ) { Text("全部确认($suggestionCount)") }
+                TextButton(onClick = { runAiPrefill() }, enabled = !aiBusy) {
+                    Text(if (aiBusy) "AI 预填中…" else "AI 预填")
+                }
+                TextButton(onClick = {
+                    multiSelect = !multiSelect
+                    selectedIds = emptySet()
+                }) { Text(if (multiSelect) "退出多选" else "多选") }
                 Text("只看未标注", style = MaterialTheme.typography.bodySmall)
                 Switch(checked = onlyUntagged, onCheckedChange = { onlyUntagged = it })
+            }
+            // ---- 按标签筛选（M2 完成标准 5） ----
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("筛选：", style = MaterialTheme.typography.bodySmall)
+                FilterChip(
+                    selected = filterTagId == null,
+                    onClick = { filterTagId = null },
+                    label = { Text("全部") },
+                )
+                Box {
+                    FilterChip(
+                        selected = filterTagId != null,
+                        onClick = { filterMenu = true },
+                        label = {
+                            Text(
+                                filterTagId?.let { ft -> tags.firstOrNull { it.id == ft }?.displayName ?: "该标签" }
+                                    ?: "按标签",
+                            )
+                        },
+                    )
+                    DropdownMenu(expanded = filterMenu, onDismissRequest = { filterMenu = false }) {
+                        DropdownMenuItem(text = { Text("全部") }, onClick = { filterTagId = null; filterMenu = false })
+                        for (t in tags) {
+                            DropdownMenuItem(
+                                text = { Text(t.displayName) },
+                                onClick = { filterTagId = t.id; filterMenu = false },
+                            )
+                        }
+                    }
+                }
+            }
+            // ---- 多选操作条 ----
+            if (multiSelect) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已选 ${selectedIds.size}", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.weight(1f))
+                    var batchMenu by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton(
+                            onClick = { batchMenu = true },
+                            enabled = selectedIds.isNotEmpty(),
+                        ) { Text("贴标签…") }
+                        DropdownMenu(expanded = batchMenu, onDismissRequest = { batchMenu = false }) {
+                            for (t in tags) {
+                                DropdownMenuItem(
+                                    text = { Text(t.displayName) },
+                                    onClick = { batchMenu = false; pasteBatch(t.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (aiProgress.isNotEmpty() || aiError != null) {
+                Text(
+                    text = aiError ?: aiProgress,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (aiError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
             }
 
             // ---- 正文（懒加载）----
@@ -158,7 +295,10 @@ fun TagTab(workId: String, chapterId: String) {
                                     ) else Modifier
                                 )
                                 .combinedClickable(
-                                    onClick = { selectedSegmentId = segment.id },
+                                    onClick = {
+                                        if (multiSelect && isDialogue) toggleSelect(segment.id)
+                                        else selectedSegmentId = segment.id
+                                    },
                                     onLongClick = { menuTarget = segment },
                                 )
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -183,6 +323,47 @@ fun TagTab(workId: String, chapterId: String) {
                                                 color = Color(tag.colorArgb),
                                             )
                                         }
+                                    } else if (segment.suggestedSpeaker.isNotBlank()) {
+                                        // AI 建议（虚线风格示意）：点击确认或忽略
+                                        Box(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .clickable { confirmTarget = segment },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    segment.suggestedSpeaker + "？",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                if (segment.confidence != null && segment.confidence < 0.8f) {
+                                                    Text(
+                                                        "需确认",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else if (segment.silent) {
+                                        Text(
+                                            "静音",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                                            modifier = Modifier
+                                                .border(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
+                                                    RoundedCornerShape(6.dp),
+                                                )
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                        )
                                     } else {
                                         Text(
                                             "＋标签",
@@ -207,14 +388,22 @@ fun TagTab(workId: String, chapterId: String) {
                                 )
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(
-                                text = segment.displayText,
-                                style = if (isDialogue) MaterialTheme.typography.bodyMedium
-                                else MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                                ),
-                                modifier = Modifier.weight(1f).padding(vertical = 2.dp),
-                            )
+                            Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                                Text(
+                                    text = segment.displayText,
+                                    style = if (isDialogue) MaterialTheme.typography.bodyMedium
+                                    else MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                                    ),
+                                )
+                                if (segment.suggestedSpeaker.isNotBlank() && segment.suggestionReason.isNotBlank()) {
+                                    Text(
+                                        "依据：${segment.suggestionReason}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -243,6 +432,9 @@ fun TagTab(workId: String, chapterId: String) {
             title = { Text(seg.displayText.take(20)) },
             text = {
                 Column {
+                    if (!seg.silent) {
+                        TextButton(onClick = { emotionTarget = seg; menuTarget = null }) { Text("改情绪…") }
+                    }
                     TextButton(onClick = { menuTarget = null; splitTarget = seg }) { Text("拆分成两个片段") }
                     TextButton(onClick = {
                         scope.launch { Repos.mergeWithNext(seg.id) }
@@ -265,6 +457,96 @@ fun TagTab(workId: String, chapterId: String) {
                 }
             },
             confirmButton = { TextButton(onClick = { menuTarget = null }) { Text("关闭") } },
+        )
+    }
+
+    // ---- 改情绪对话框（附录 B：手动模式选情绪/强度/语速；保存后只重合成这一段） ----
+    emotionTarget?.let { seg ->
+        var emotion by remember(seg.id) { mutableStateOf(seg.emotion) }
+        var intensity by remember(seg.id) { mutableStateOf(seg.intensity) }
+        var pace by remember(seg.id) { mutableStateOf(seg.pace) }
+        val emotions = listOf(
+            "calm" to "平静", "happy" to "开心", "excited" to "兴奋", "sad" to "难过",
+            "angry" to "生气", "surprised" to "惊讶", "afraid" to "害怕", "shy" to "害羞",
+            "serious" to "严肃", "whisper" to "耳语", "shout" to "大喊", "sarcastic" to "吐槽",
+            "reluctant" to "别扭", "tired" to "疲倦", "curious" to "好奇",
+        )
+        AlertDialog(
+            onDismissRequest = { emotionTarget = null },
+            title = { Text("情绪与语速") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("台词：${seg.displayText.take(24)}", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("情绪", style = MaterialTheme.typography.labelMedium)
+                    // 第一行：默认 + 常用
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(
+                            selected = emotion == "calm" && intensity == 1 && pace == "normal",
+                            onClick = { emotion = "calm"; intensity = 1; pace = "normal" },
+                            label = { Text("默认") },
+                        )
+                        for ((key, label) in emotions.drop(1).take(5)) {
+                            FilterChip(
+                                selected = emotion == key,
+                                onClick = { emotion = key },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    // 其余情绪
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for ((key, label) in emotions.drop(6)) {
+                            FilterChip(
+                                selected = emotion == key,
+                                onClick = { emotion = key },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("强度", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(8.dp))
+                        for ((v, label) in listOf(1 to "轻", 2 to "中", 3 to "强")) {
+                            FilterChip(
+                                selected = intensity == v,
+                                onClick = { intensity = v },
+                                label = { Text(label) },
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("语速", style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(8.dp))
+                        for ((v, label) in listOf("slow" to "慢", "normal" to "中", "fast" to "快")) {
+                            FilterChip(
+                                selected = pace == v,
+                                onClick = { pace = v },
+                                label = { Text(label) },
+                                modifier = Modifier.padding(horizontal = 2.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (workSiteId == "narou") "日文原文按实测不加控制，此设置对日文暂不生效"
+                        else "保存后只重合成这一段",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    emotionTarget = null
+                    scope.launch { Repos.setSegmentEmotion(seg.id, emotion, intensity, pace) }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { emotionTarget = null }) { Text("取消") } },
         )
     }
 
@@ -353,6 +635,91 @@ fun TagTab(workId: String, chapterId: String) {
                 }) { Text("拆分") }
             },
             dismissButton = { TextButton(onClick = { splitTarget = null }) { Text("取消") } },
+        )
+    }
+
+    // ---- 确认/忽略 AI 建议 ----
+    confirmTarget?.let { seg ->
+        AlertDialog(
+            onDismissRequest = { confirmTarget = null },
+            title = { Text("确认 AI 建议") },
+            text = {
+                Column {
+                    Text(
+                        "说话人：${seg.suggestedSpeaker}" +
+                            (seg.confidence?.let { "（把握 ${(it * 100).toInt()}%）" } ?: ""),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (seg.suggestionReason.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("依据：${seg.suggestionReason}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("台词：${seg.displayText}", style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        buildString {
+                            append("情绪：${seg.emotion} ×${seg.intensity}，语速 ${seg.pace}")
+                            if (seg.tone.isNotBlank()) append("，语气「${seg.tone}」")
+                            if (seg.sfx.isNotBlank()) append("，句首拟声 ${seg.sfx}")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "确认后「${seg.suggestedSpeaker}」将" +
+                            if (tags.any { it.displayName == seg.suggestedSpeaker || seg.suggestedSpeaker in it.aliases })
+                                "绑定到已有标签"
+                            else "创建为新标签",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmTarget = null
+                    scope.launch { Repos.confirmSuggestion(seg.id) }
+                }) { Text("确认") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    confirmTarget = null
+                    scope.launch { Repos.dismissSuggestion(seg.id) }
+                }) { Text("忽略") }
+            },
+        )
+    }
+
+    // ---- 标签语气设定（附录 B.1：这个标签的片段合成时都带上） ----
+    styleEditTag?.let { tag ->
+        var style by remember(tag.id) { mutableStateOf(tag.stylePrompt) }
+        AlertDialog(
+            onDismissRequest = { styleEditTag = null },
+            title = { Text("「${tag.displayName}」的语气设定") },
+            text = {
+                Column {
+                    Text(
+                        "这个标签名下的片段合成时都带上（不超过 20 个字），例：开朗活泼的少女音",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = style,
+                        onValueChange = { if (it.length <= 20) style = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        supportingText = { Text("${style.length}/20") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    styleEditTag = null
+                    scope.launch { Repos.setTagStylePrompt(tag.id, style) }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { styleEditTag = null }) { Text("取消") } },
         )
     }
 }
