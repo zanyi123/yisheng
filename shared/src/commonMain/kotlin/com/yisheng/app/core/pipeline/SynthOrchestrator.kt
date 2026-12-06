@@ -2,6 +2,7 @@ package com.yisheng.app.core.pipeline
 
 import com.yisheng.app.core.bailian.BailianClient
 import com.yisheng.app.core.model.Segment
+import com.yisheng.app.core.model.UsageRecord
 import com.yisheng.app.core.model.SegmentKind
 import com.yisheng.app.core.model.SegmentStatus
 import com.yisheng.app.core.model.Settings
@@ -61,7 +62,7 @@ class SynthOrchestrator(
     suspend fun preflight(workId: String, chapterId: String): Preflight {
         val segments = Repos.segmentsOf(chapterId)
         val tags = Repos.tagsOf(workId).associateBy { it.id }
-        val dialogues = segments.filter { it.kind != SegmentKind.NARRATION }
+        val dialogues = segments.filter { it.kind != SegmentKind.NARRATION && !it.silent }
         val untagged = dialogues.count { it.tagId == null }
         val noVoice = tags.values
             .filter { it.voiceId.isBlank() && segments.any { s -> s.tagId == it.id } }
@@ -82,6 +83,7 @@ class SynthOrchestrator(
 
     /** 合成多章（7.2 生成阶段的范围选择：本卷 / 全部未生成的） */
     fun synthesizeMany(workId: String, chapterIds: List<String>, client: BailianClient, settings: Settings) {
+        println("[yisheng][synth] synthesizeMany workId=$workId chapters=$chapterIds")
         if (chapterIds.isEmpty()) return
         startJob(workId, chapterIds, client, settings)
     }
@@ -102,13 +104,18 @@ class SynthOrchestrator(
     }
 
     private suspend fun runChapter(workId: String, chapterId: String, client: BailianClient, settings: Settings) {
+        println("[yisheng][synth] runChapter $chapterId 开始")
         val stateKey = key(workId, chapterId)
         val segments = Repos.segmentsOf(chapterId)
-        if (segments.isEmpty()) return
+        if (segments.isEmpty()) { println("[yisheng][synth] 无段，返回"); return }
         val tags = Repos.tagsOf(workId).associateBy { it.id }
         val voices = Repos.readyVoices().associateBy { it.id }
         val narratorTagId = com.yisheng.app.core.model.NarratorTag.ID + "_$workId"
         val audioDir = audioDirFor(workId, chapterId)
+        // B.5：日文原文主场景不加控制；qwen-audio 系才有情绪标签
+        val isJapanese = Repos.getWork(workId)?.siteId == "narou"
+        val hasEmotionTags = settings.ttsModel.startsWith("qwen-audio")
+        val hotfix = Repos.loadHotfix(workId)
 
         var done = 0
         var failed = 0
@@ -118,8 +125,9 @@ class SynthOrchestrator(
 
         val parallel = segments.map { segment ->
             this@SynthOrchestrator.scope.launch {
+                try {
                 semaphore.withPermit {
-                    when (val outcome = resolveOutcome(segment, tags, voices, narratorTagId)) {
+                    when (val outcome = resolveOutcome(segment, tags, voices, narratorTagId, isJapanese, hasEmotionTags)) {
                         is SegmentOutcome.LockOrDone -> {}
                         is SegmentOutcome.Skip -> {
                             synchronized(this@SynthOrchestrator) { skipped++ }
@@ -127,10 +135,10 @@ class SynthOrchestrator(
                             update(stateKey) { it.copy(skipped = s) }
                         }
                         is SegmentOutcome.Synthesize -> {
-                            val ok = synthSegment(client, settings.ttsModel, outcome.providerVoiceId, segment, audioDir)
-                            val fresh = Repos.getSegment(segment.id) ?: segment
+                            val ok = synthSegment(client, settings.ttsModel, outcome.providerVoiceId, segment, audioDir, outcome.text, outcome.instruction, hotfix)
                             if (ok) {
-                                val f = audioFileFor(Repos.currentProfileId, workId, chapterId, fresh, settings.ttsModel, outcome.providerVoiceId)
+                                // 与 synthSegment 的写入键一致（拼装后的 text/instruction）
+                                val f = File(audioDir, cacheKey(settings.ttsModel, outcome.providerVoiceId, outcome.text, outcome.instruction ?: "", 0) + ".wav")
                                 Repos.updateSynthResult(segment.id, SegmentStatus.READY, f.path, WavUtil.durationMs(f), outcome.providerVoiceId)
                             } else {
                                 Repos.updateSynthResult(segment.id, SegmentStatus.FAILED, "", 0, outcome.providerVoiceId)
@@ -142,6 +150,9 @@ class SynthOrchestrator(
                             }
                         }
                     }
+                    }
+                } catch (e: Throwable) {
+                    println("[yisheng][synth] 段异常 ${segment.id}: ${e::class.simpleName}: ${e.message}")
                 }
             }
         }
@@ -152,7 +163,7 @@ class SynthOrchestrator(
     private sealed interface SegmentOutcome {
         data object LockOrDone : SegmentOutcome
         data object Skip : SegmentOutcome
-        data class Synthesize(val providerVoiceId: String) : SegmentOutcome
+        data class Synthesize(val providerVoiceId: String, val text: String, val instruction: String?) : SegmentOutcome
     }
 
     private fun resolveOutcome(
@@ -160,16 +171,40 @@ class SynthOrchestrator(
         tags: Map<String, com.yisheng.app.core.model.Character>,
         voices: Map<String, com.yisheng.app.core.model.Voice>,
         narratorTagId: String,
+        isJapanese: Boolean,
+        hasEmotionTags: Boolean,
     ): SegmentOutcome {
         // 锁定且已就绪：批量时不覆盖
         if (segment.locked && segment.status == SegmentStatus.READY) return SegmentOutcome.LockOrDone
-        // 静音段（只有标点，附录 A.4）跳过
         if (segment.speakText.isBlank()) return SegmentOutcome.Skip
-        // 旁白段默认贴"旁白"标签（未显式贴标签时）；台词必须已标注，未标注跳过并计数
-        if (segment.kind != SegmentKind.NARRATION && segment.tagId == null) return SegmentOutcome.Skip
-        val tag = tags[segment.tagId ?: narratorTagId] ?: return SegmentOutcome.Skip
-        val voice = voices[tag.voiceId] ?: return SegmentOutcome.Skip
-        return SegmentOutcome.Synthesize(voice.providerVoiceId)
+        if (segment.silent || com.yisheng.app.core.ai.AnnotationAssistant.isSilent(segment.speakText)) return SegmentOutcome.Skip
+        // 非正文内容（制作组名单/站点声明/链接）不进语音
+        if (Splitter.isNonContent(segment.displayText) || Splitter.isNonContent(segment.speakText)) return SegmentOutcome.Skip
+        if (segment.kind != SegmentKind.NARRATION && segment.tagId == null) {
+            println("[yisheng][synth] Skip(未标注) ${segment.id}")
+            return SegmentOutcome.Skip
+        }
+        val tag = tags[segment.tagId ?: narratorTagId] ?: run {
+            println("[yisheng][synth] Skip(无标签) ${segment.id} tagId=${segment.tagId}")
+            return SegmentOutcome.Skip
+        }
+        val voice = voices[tag.voiceId] ?: run {
+            println("[yisheng][synth] Skip(标签无声线) ${segment.id} tag=${tag.displayName} voiceId=${tag.voiceId}")
+            return SegmentOutcome.Skip
+        }
+        // 附录 B.2（v1.4）+ B.5：情绪/语气设定/拟声/语速 → text 标签与 instruction
+        val parts = SpeechAssembler.assemble(
+            speakText = segment.speakText,
+            emotion = segment.emotion,
+            intensity = segment.intensity,
+            pace = segment.pace,
+            tone = segment.tone,
+            sfx = segment.sfx,
+            stylePrompt = tag.stylePrompt,
+            isJapanese = isJapanese,
+            hasEmotionTags = hasEmotionTags,
+        )
+        return SegmentOutcome.Synthesize(voice.providerVoiceId, parts.text, parts.instruction)
     }
 
     /** 单段重生成（预览页签 7.4）：换 seed 强制新结果；锁定段需先解锁 */
@@ -179,22 +214,47 @@ class SynthOrchestrator(
             val tag = segment.tagId?.let { id -> Repos.tagsOf(workId).firstOrNull { it.id == id } }
             val voice = tag?.voiceId?.let { id -> Repos.readyVoices().firstOrNull { it.id == id } }
                 ?: return@launch
+            val isJapanese = Repos.getWork(workId)?.siteId == "narou"
+            val parts = SpeechAssembler.assemble(
+                speakText = segment.speakText,
+                emotion = segment.emotion,
+                intensity = segment.intensity,
+                pace = segment.pace,
+                tone = segment.tone,
+                sfx = segment.sfx,
+                stylePrompt = tag?.stylePrompt ?: "",
+                isJapanese = isJapanese,
+                hasEmotionTags = settings.ttsModel.startsWith("qwen-audio"),
+            )
             val audioDir = audioDirFor(workId, chapterId)
-            val seed = (0..65535).random()
+            val hotfix = Repos.loadHotfix(workId)
             Repos.updateSynthResult(segmentId, SegmentStatus.SYNTHESIZING, "", 0, voice.providerVoiceId)
             try {
-                val result = client.synthesize(
-                    model = settings.ttsModel,
-                    text = segment.speakText,
-                    voice = voice.providerVoiceId,
-                    instruction = segment.instruction.ifBlank { null },
-                    seed = seed,
-                )
-                val f = File(audioDir, cacheKey(settings.ttsModel, voice.providerVoiceId, segment.speakText, segment.instruction, seed) + ".wav")
-                f.parentFile?.mkdirs()
-                f.writeBytes(result.audio)
-                Repos.addUsage(result.usage.copy(workId = workId, chapterId = chapterId))
-                Repos.updateSynthResult(segmentId, SegmentStatus.READY, f.path, WavUtil.durationMs(f), voice.providerVoiceId)
+                // 完成标准 4：重生成保留最多 3 个候选，自动选第一个，用户可在播放页切换
+                val candidates = mutableListOf<String>()
+                var pickedPath = ""
+                var pickedUsage: UsageRecord? = null
+                for (n in 0 until 3) {
+                    val seed = (0..65535).random()
+                    val result = client.synthesize(
+                        model = settings.ttsModel,
+                        text = parts.text,
+                        voice = voice.providerVoiceId,
+                        instruction = parts.instruction,
+                        seed = seed,
+                        hotFix = hotfix,
+                    )
+                    val f = File(audioDir, cacheKey(settings.ttsModel, voice.providerVoiceId, parts.text, parts.instruction ?: "", seed, hotfix) + ".wav")
+                    f.parentFile?.mkdirs()
+                    f.writeBytes(result.audio)
+                    candidates.add(f.path)
+                    Repos.addUsage(result.usage.copy(workId = workId, chapterId = chapterId))
+                    if (n == 0) pickedPath = f.path
+                }
+                Repos.addUsage((pickedUsage ?: return@launch).copy(workId = workId, chapterId = chapterId))
+                    val candidatesJson = candidates.joinToString(",", "[", "]") { """{"path":"$it"}""" }
+                Repos.updateSynthResult(segmentId, SegmentStatus.READY, pickedPath, WavUtil.durationMs(File(pickedPath)), voice.providerVoiceId)
+                Repos.setCandidates(segmentId, candidatesJson)
             } catch (_: Throwable) {
                 Repos.updateSynthResult(segmentId, SegmentStatus.FAILED, "", 0, voice.providerVoiceId)
             }
@@ -212,16 +272,21 @@ class SynthOrchestrator(
         providerVoiceId: String,
         segment: Segment,
         audioDir: File,
+        text: String,
+        instruction: String?,
+        hotfix: String = "[]",
     ): Boolean {
-        val target = File(audioDir, cacheKey(model, providerVoiceId, segment.speakText, segment.instruction, 0) + ".wav")
+        println("[yisheng][synth] 合成入参: text=${text.take(24)} instruction=$instruction hotfix=${hotfix.take(20)} voice=$providerVoiceId")
+        val target = File(audioDir, cacheKey(model, providerVoiceId, text, instruction ?: "", 0, hotfix) + ".wav")
         if (target.isFile && target.length() > 44) return true
         return try {
             val result = client.synthesize(
                 model = model,
-                text = segment.speakText,
+                text = text,
                 voice = providerVoiceId,
-                instruction = segment.instruction.ifBlank { null },
+                instruction = instruction,
                 seed = 0,
+                hotFix = hotfix,
             )
             target.parentFile?.mkdirs()
             target.writeBytes(result.audio)
@@ -243,8 +308,8 @@ class SynthOrchestrator(
         fun key(workId: String, chapterId: String) = "$workId/$chapterId"
 
         /** 开发文档 4.3：缓存键 = sha256(模型 + 声线 + speakText + 指令 + seed) */
-        fun cacheKey(model: String, voice: String, text: String, instruction: String, seed: Int): String {
-            val raw = "$model|$voice|$text|$instruction|$seed"
+        fun cacheKey(model: String, voice: String, text: String, instruction: String, seed: Int, extra: String = ""): String {
+            val raw = "$model|$voice|$text|$instruction|$seed|$extra"
             val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             return digest.joinToString("") { "%02x".format(it) }
         }
@@ -256,18 +321,6 @@ fun audioDirFor(workId: String, chapterId: String): File =
     File(appSubDir("profiles", Repos.currentProfileId, "audio", workId, chapterId)).apply { mkdirs() }
 
 /** 段音频文件路径（seed=0 的主缓存） */
-fun audioFileFor(
-    profileId: String,
-    workId: String,
-    chapterId: String,
-    segment: Segment,
-    model: String,
-    providerVoiceId: String,
-): File = File(
-    File(appSubDir("profiles", profileId, "audio", workId, chapterId)).apply { mkdirs() },
-    SynthOrchestrator.cacheKey(model, providerVoiceId, segment.speakText, segment.instruction, 0) + ".wav"
-)
-
 /** 读取 16-bit PCM wav 的时长（毫秒）；读不出返回 0 */
 object WavUtil {
     fun durationMs(file: File): Long = try {

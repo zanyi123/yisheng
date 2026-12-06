@@ -115,6 +115,7 @@ class BailianClient(
         voice: String,
         instruction: String? = null,
         seed: Int = 0,
+        hotFix: String? = null,
     ): SynthesisResult {
         val input = SynthesisInput(
             text = text,
@@ -123,6 +124,9 @@ class BailianClient(
             sampleRate = 24000,
             instruction = instruction,
             seed = seed.takeIf { it != 0 },
+            hotFix = hotFix?.takeIf { it.isNotBlank() }?.let {
+                try { json.parseToJsonElement(it).jsonObject } catch (e: Throwable) { null }
+            },
         )
         val body = json.encodeToString(SynthesisRequest(model = model, input = input))
 
@@ -195,14 +199,15 @@ class BailianClient(
 
     // ---------- 大语言模型（5.4，M2 标注用，先打通） ----------
 
-    suspend fun chat(system: String, user: String, model: String): String {
+    suspend fun chat(system: String, user: String, model: String, temperature: Double? = null): String {
         val body = json.encodeToString(
             ChatRequest(
                 model = model,
                 messages = listOf(
                     ChatMessage("system", system),
                     ChatMessage("user", user),
-                )
+                ),
+                temperature = temperature,
             )
         )
         val root = postJson("$COMPAT_HOST/compatible-mode/v1/chat/completions", body)
@@ -308,12 +313,14 @@ private data class SynthesisInput(
     @SerialName("sample_rate") val sampleRate: Int,
     val instruction: String?,
     val seed: Int?,
+    val hotFix: JsonObject? = null,
 )
 
 @Serializable
 private data class ChatRequest(
     val model: String,
     val messages: List<ChatMessage>,
+    val temperature: Double? = null,
 )
 
 @Serializable

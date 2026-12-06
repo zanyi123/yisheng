@@ -29,6 +29,7 @@ object Splitter {
             .filter { it.nodeName() == "p" && it.text().isNotBlank() }
             .map { stripPhonetic(it.text()).trim() }
             .filter { it.isNotBlank() }
+            .filter { para -> !isNonContent(para) } // 附录 C：制作组名单/站点声明/链接不进语音
 
         val segments = mutableListOf<Segment>()
         var order = 0
@@ -58,6 +59,20 @@ object Splitter {
             }
         }
         return segments
+    }
+
+    /**
+     * 非正文内容（附录 C 新增）：制作组名单、站点声明、链接、转载声明等不进语音。
+     * 例：录入：×××、轻之国度：www.xxx、禁止转载、仅供个人学习交流使用、本站不承担任何责任。
+     */
+    fun isNonContent(text: String): Boolean {
+        val t = text.trim()
+        if (t.contains("www.") || t.contains("http://") || t.contains("https://")) return true
+        if (t.contains("禁止转载") || t.contains("仅供个人") || t.contains("本站不承担") ||
+            t.contains("转载自") || t.contains("录入组") || t.contains("校对组") || t.contains("翻译组")
+        ) return true
+        if (Regex("^(录入|校对|修图|扫图|图源|翻译|美工|监修|制图|排版)\\s*[:：]").containsMatchIn(t)) return true
+        return false
     }
 
     /** 去 <ruby> 式与括号式注音（附录 C 第 4 条）：文本已由 ksoup 提取，只处理括号式 */
