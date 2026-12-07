@@ -34,35 +34,41 @@ class ExportManager(private val scope: CoroutineScope) {
 
     fun start(workId: String, workTitle: String, chapterIds: List<String>, chapterTitles: Map<String, String>, outDir: File) {
         if (progress.value.running) return
+        com.yisheng.app.platform.KeepAlive.start() // 后台导出保活
         val settings = AppRuntime.settings
         job = scope.launch {
-            progress.value = Progress(running = true, cancelled = false, phase = "准备导出…", 0, chapterIds.size)
-            val dir = outDir.apply { mkdirs() }
-            for ((i, chId) in chapterIds.withIndex()) {
-                if (progress.value.cancelled) {
-                    progress.value = progress.value.copy(running = false, phase = "已取消（已完成部分保留）")
-                    return@launch
+            try {
+                progress.value = Progress(running = true, cancelled = false, phase = "准备导出…", 0, chapterIds.size)
+                val dir = outDir.apply { mkdirs() }
+                for ((i, chId) in chapterIds.withIndex()) {
+                    if (progress.value.cancelled) {
+                        progress.value = progress.value.copy(running = false, phase = "已取消（已完成部分保留）")
+                        return@launch
+                    }
+                    val title = chapterTitles[chId] ?: chId
+                    progress.value = progress.value.copy(phase = "导出：$title", doneChapters = i)
+                    val file = exportChapter(workId, chId, title, dir, settings.gapAfterSegmentMs.toLong(), settings.gapAfterParagraphMs.toLong(), workTitle)
+                    progress.value = progress.value.copy(
+                        doneChapters = i + 1,
+                        phase = file?.let { "完成：${it.name}" } ?: "跳过（无已合成段）：$title",
+                        lastExportDir = dir.absolutePath,
+                    )
                 }
-                val title = chapterTitles[chId] ?: chId
-                progress.value = progress.value.copy(phase = "导出：$title", doneChapters = i)
-                val file = exportChapter(workId, chId, title, dir, settings.gapAfterSegmentMs.toLong(), settings.gapAfterParagraphMs.toLong(), workTitle)
                 progress.value = progress.value.copy(
-                    doneChapters = i + 1,
-                    phase = file?.let { "完成：${it.name}" } ?: "跳过（无已合成段）：$title",
+                    running = false,
+                    phase = "导出完成：${chapterIds.size} 章 → ${dir.absolutePath}",
                     lastExportDir = dir.absolutePath,
                 )
+            } finally {
+                com.yisheng.app.platform.KeepAlive.stop()
             }
-            progress.value = progress.value.copy(
-                running = false,
-                phase = "导出完成：${chapterIds.size} 章 → ${dir.absolutePath}",
-                lastExportDir = dir.absolutePath,
-            )
         }
     }
 
-    fun cancel() {
+    fun cancelExport() {
         val p = progress.value
         if (p.running) progress.value = p.copy(cancelled = true)
+        com.yisheng.app.platform.KeepAlive.stop()
     }
 
     /**

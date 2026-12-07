@@ -39,6 +39,7 @@ import com.yisheng.app.ui.screens.VoiceExtractDialog
 @Composable
 fun VoiceTab(workId: String, chapterId: String) {
     val tags by Repos.tagsFlow(workId).collectAsState(initial = emptyList())
+    var modelWarn by remember { mutableStateOf<String?>(null) }
     val voices by Repos.voicesFlow().collectAsState(initial = emptyList())
     val readyVoices = voices.filter { it.status == com.yisheng.app.core.model.VoiceStatus.READY }
     var extractDialog by remember { mutableStateOf(false) }

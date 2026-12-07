@@ -151,7 +151,7 @@ fun AudioLibraryScreen(
                             style = MaterialTheme.typography.bodySmall,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { exportManager.cancel() }) { Text("取消导出") }
+                            TextButton(onClick = { exportManager.cancelExport() }) { Text("取消导出") }
                         }
                     }
                     exportProgress.lastExportDir?.let {

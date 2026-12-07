@@ -85,6 +85,7 @@ class SynthOrchestrator(
     fun synthesizeMany(workId: String, chapterIds: List<String>, client: BailianClient, settings: Settings) {
         println("[yisheng][synth] synthesizeMany workId=$workId chapters=$chapterIds")
         if (chapterIds.isEmpty()) return
+        com.yisheng.app.platform.KeepAlive.start() // 前台服务保活（后台不被杀）
         startJob(workId, chapterIds, client, settings)
     }
 
@@ -92,18 +93,23 @@ class SynthOrchestrator(
         val key = key(workId, chapterIds.first())
         if (jobs[key]?.isActive == true) return
         jobs[key] = scope.launch {
-            update(key) { it.copy(running = true, message = "") }
-            for (chapterId in chapterIds) {
-                runChapter(workId, chapterId, client, settings)
+            try {
+                update(key) { it.copy(running = true, message = "") }
+                for (chapterId in chapterIds) {
+                    runChapter(workId, chapterId, client, settings)
+                }
+                // （继续在下方处理完成态）
+                update(key) { it.copy(running = false, message = "合成完成") }
+            } finally {
+                com.yisheng.app.platform.KeepAlive.stop()
             }
-            // （继续在下方处理完成态）
-            update(key) { it.copy(running = false, message = "合成完成") }
             delay(3_000)
             _progress.value = _progress.value - key
         }
     }
 
     private suspend fun runChapter(workId: String, chapterId: String, client: BailianClient, settings: Settings) {
+        val model = settings.ttsModel
         println("[yisheng][synth] runChapter $chapterId 开始")
         val stateKey = key(workId, chapterId)
         val segments = Repos.segmentsOf(chapterId)
@@ -127,7 +133,7 @@ class SynthOrchestrator(
             this@SynthOrchestrator.scope.launch {
                 try {
                 semaphore.withPermit {
-                    when (val outcome = resolveOutcome(segment, tags, voices, narratorTagId, isJapanese, hasEmotionTags)) {
+                    when (val outcome = resolveOutcome(segment, tags, voices, narratorTagId, isJapanese, hasEmotionTags, model)) {
                         is SegmentOutcome.LockOrDone -> {}
                         is SegmentOutcome.Skip -> {
                             synchronized(this@SynthOrchestrator) { skipped++ }
@@ -173,6 +179,7 @@ class SynthOrchestrator(
         narratorTagId: String,
         isJapanese: Boolean,
         hasEmotionTags: Boolean,
+        model: String,
     ): SegmentOutcome {
         // 锁定且已就绪：批量时不覆盖
         if (segment.locked && segment.status == SegmentStatus.READY) return SegmentOutcome.LockOrDone
@@ -190,6 +197,11 @@ class SynthOrchestrator(
         }
         val voice = voices[tag.voiceId] ?: run {
             println("[yisheng][synth] Skip(标签无声线) ${segment.id} tag=${tag.displayName} voiceId=${tag.voiceId}")
+            return SegmentOutcome.Skip
+        }
+        // 声线与模型匹配防护（5.2）：音色绑定模型，模型换后旧音色请求必失败
+        if (voice.targetModel != model) {
+            println("[yisheng][synth] Skip(声线模型不匹配) ${segment.id} voice=${voice.displayName} voiceModel=${voice.targetModel} 当前模型=$model")
             return SegmentOutcome.Skip
         }
         // 附录 B.2（v1.4）+ B.5：情绪/语气设定/拟声/语速 → text 标签与 instruction
@@ -264,6 +276,7 @@ class SynthOrchestrator(
     fun cancel(workId: String, chapterId: String) {
         jobs.remove(key(workId, chapterId))?.cancel()
         update(key(workId, chapterId)) { it.copy(running = false, message = "已取消") }
+        com.yisheng.app.platform.KeepAlive.stop()
     }
 
     private suspend fun synthSegment(

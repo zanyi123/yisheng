@@ -448,3 +448,16 @@
   - **修正文档两处过时示例**（实现是 V8 后的有意决策）：①拼装例 1 calm 曾写"略平静、沉稳地说"入指令——实现为 calm 完全跳过情绪段（V8：短"平静"说法无效，平读即所需）；②拼装例 2 sad 曾写指令带"非常低落、缓慢地说"——v1.4 规则 1 明确有标签不写指令，例 2 与规则自相矛盾，已改为"指令不传"。
 - **实现侧与文档的已知差距（均为文档标注的可选/待办，非缺陷）**：①句首插入拟声的手动 UI 未做（M2 可选项；AI 建议路径 sfx 已通）；②日文拟声标签可用性未验证（B.5 开放项）；③预览页"改情绪"入口未接长按菜单（改情绪对话框目前在标注页长按，播放页已有重生成/候选/改翻译）。
 - 结论：情绪/语气/语速的**文档-实现一致性成立**；M2 标准 3 全要素落地，剩余为可选增强。
+
+## [2026-12-07] M2 反馈批：后台保活前台服务 + 声线-模型匹配防护（编译修复后两端验证通过）
+
+- **KeepAlive 前台服务**（用户反馈：后台合成/下载/导出切后台或锁屏被系统杀）：
+  - commonMain expect `KeepAlive.start()/stop()`；androidMain actual = `KeepAliveService`（dataSync 型前台服务，低重要性常驻通知「正在后台合成/下载」）；jvmMain 空实现（桌面无后台限制）。
+  - 清单新增 `FOREGROUND_SERVICE`/`FOREGROUND_SERVICE_DATA_SYNC`/`POST_NOTIFICATIONS` 权限与 service 声明；MainActivity 注入 `KeepAlive.init(context)`。
+  - 三个长任务接入：合成编排器（synthesizeMany 开 / finally 停 / cancel 停）、导出管理器（start 开 / finally 停 / cancelExport 停）、整卷下载（校验通过后开 / finally 停）。
+- **声线-模型匹配防护**（文档 5.2：换合成模型必须重新注册）：`VoiceModelGuard.isUsable` 判定 + 声线页签绑定 chip 对不符声线显示「⚠模型不符」并拦截绑定（防百炼报错整章失败）；`Repos.reRegisterVoiceForModel` 用原素材向新模型注册新声线并切换绑定，素材缺失返回 null 由 UI 提示重新提取。
+- **编译修复**（前批脚本补丁引入三处问题，本批修正）：
+  - TextLibraryScreen：补丁误插入一个未闭合 `try {`，删（原有 try/finally 已覆盖 KeepAlive.stop）；下载保活 start 挪到作品/来源校验之后（校验抛异常不漏 stop）。
+  - Exporter：`cancel()` 改名 `cancelExport()`（与 CoroutineScope.cancel 扩展重载歧义）+ 删重复方法体。
+  - Exporter/SynthOrchestrator 的 launch 体包 try/finally：异常/取消路径也停前台服务（原先只在成功路径停，服务会残留）。
+- **验证**：桌面 JVM 编译通过 + `:desktopApp:run` 最终代码态启动无异常；Android `assembleDebug` APK 产出（真机验证待设备连接，重点：合成/导出期间锁屏不被杀、通知出现、任务结束通知消失）。

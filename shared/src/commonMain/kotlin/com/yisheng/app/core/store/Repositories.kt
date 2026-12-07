@@ -270,6 +270,26 @@ object Repos {
         db.characterDao().bindVoice(tagId, voiceId)
     }
 
+    /**
+     * 5.2 的“换合成模型自动重新注册”：原声线的素材文件还在时，
+     * 用同一段素材向新模型注册一条新声线记录并切换绑定。
+     * 返回新声线 id；素材缺失或注册失败返回 null（调用方提示用户重新提取）。
+     */
+    suspend fun reRegisterVoiceForModel(voiceId: String, newModel: String, client: com.yisheng.app.core.bailian.BailianClient): String? {
+        val old = db.voiceDao().get(voiceId) ?: return null
+        val src = old.referenceAudioPath
+        if (src.isBlank() || !java.io.File(src).isFile) return null
+        val newId = client.createVoice(targetModel = newModel, audio = src, prefix = "yisheng")
+        val nv = old.copy(
+            id = "voice_" + com.yisheng.app.platform.nowMs(),
+            targetModel = newModel,
+            providerVoiceId = newId,
+            displayName = old.displayName + "（新模型）",
+        )
+        db.voiceDao().upsert(nv)
+        return nv.id
+    }
+
     fun segmentsFlow(chapterId: String): Flow<List<Segment>> = db.segmentDao().byChapterFlow(chapterId)
 
     suspend fun segmentsOf(chapterId: String): List<Segment> = db.segmentDao().byChapter(chapterId)

@@ -396,9 +396,14 @@ private suspend fun downloadVolumeChapters(workId: String, volumeId: String) {
         ?: throw DownloaderException("作品不存在：$workId")
     val source = AppRuntime.novelSource(work.sourceUrl)
         ?: throw DownloaderException("没有支持这个作品的来源：${work.sourceUrl}")
-    for (chapter in chapters) {
-        val html = source.getChapter(chapter)
-        Repos.saveChapterContent(chapter, html)
+    com.yisheng.app.platform.KeepAlive.start() // 后台下载保活（校验通过后才开，异常路径不漏 stop）
+    try {
+        for (chapter in chapters) {
+            val html = source.getChapter(chapter)
+            Repos.saveChapterContent(chapter, html)
+        }
+    } finally {
+        com.yisheng.app.platform.KeepAlive.stop()
     }
     AppRuntime.booksVersion.value++
 }
