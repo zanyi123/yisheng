@@ -24,6 +24,9 @@ expect class AudioPlayer {
     /** 跳到第几个片段（从头播该片段） */
     fun seekTo(itemIndex: Int)
 
+    /** 播放音量 0-1（1 = 原始电平；拖动即时生效，之后所有片段沿用） */
+    fun setVolume(level: Float)
+
     fun release()
 
     /** 当前正在播放的片段序号（队列下标） */

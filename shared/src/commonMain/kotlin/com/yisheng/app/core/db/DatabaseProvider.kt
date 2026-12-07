@@ -43,7 +43,14 @@ object DatabaseProvider {
         }
     }
 
-    private val MIGRATIONS = arrayOf<Migration>(MIGRATION_1_2, MIGRATION_2_3)
+    /** 手写迁移（播放音量：应用内音量控制，用户实测反馈） */
+    private val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(connection: SQLiteConnection) {
+            connection.prepare("ALTER TABLE settings ADD COLUMN playerVolume REAL NOT NULL DEFAULT 1.0").use { it.step() }
+        }
+    }
+
+    private val MIGRATIONS = arrayOf<Migration>(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
     fun get(): AppDatabase {
         return database ?: synchronized(this) {

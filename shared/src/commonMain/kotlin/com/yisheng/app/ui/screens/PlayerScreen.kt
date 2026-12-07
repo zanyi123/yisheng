@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,7 +101,7 @@ fun PlayerScreen(
         }
     }
 
-    val player = remember { AudioPlayer() }
+    val player = remember { AudioPlayer().also { it.setVolume(settings.playerVolume) } }
     DisposableEffect(Unit) {
         onDispose { player.release() }
     }
@@ -229,6 +230,31 @@ fun PlayerScreen(
                     if (queue.size < segments.size) "（已合成 ${queue.size} 段）" else "",
                 style = MaterialTheme.typography.bodySmall,
             )
+            // 音量（0-100%，拖动即时生效，松手存设置）
+            var volume by remember(settings.playerVolume) { mutableStateOf(settings.playerVolume) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("🔊", style = MaterialTheme.typography.bodyMedium)
+                androidx.compose.material3.Slider(
+                    value = volume,
+                    onValueChange = {
+                        volume = it
+                        player.setVolume(it)
+                    },
+                    onValueChangeFinished = {
+                        AppRuntime.saveSettings(settings.copy(playerVolume = volume))
+                    },
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Text(
+                    "${(volume * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.width(38.dp),
+                    textAlign = TextAlign.Right,
+                )
+            }
             Row(
                 horizontalArrangement = Arrangement.spacedBy(32.dp),
                 verticalAlignment = Alignment.CenterVertically,

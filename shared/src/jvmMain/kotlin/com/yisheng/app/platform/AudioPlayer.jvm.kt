@@ -32,6 +32,26 @@ actual class AudioPlayer {
     @Volatile private var paused = false
     @Volatile private var pausedAtMicros = 0L
     @Volatile private var clipRunning = false
+    @Volatile private var volume = 1f
+    @Volatile private var currentClip: javax.sound.sampled.Clip? = null
+
+    actual fun setVolume(level: Float) {
+        volume = level.coerceIn(0f, 1f)
+        applyVolume()
+    }
+
+    /** 对当前片段应用音量（MASTER_GAIN，dB = 20·log10(volume)；混音器不支持就跳过） */
+    private fun applyVolume() {
+        val clip = currentClip ?: return
+        try {
+            val gain = clip.getControl(javax.sound.sampled.FloatControl.Type.MASTER_GAIN)
+                as? javax.sound.sampled.FloatControl ?: return
+            val db = if (volume <= 0.01f) gain.minimum else 20.0 * kotlin.math.ln(volume.toDouble()) / kotlin.math.ln(10.0)
+            gain.value = db.toFloat().coerceIn(gain.minimum, gain.maximum)
+        } catch (_: IllegalArgumentException) {
+            // 该混音器没有 MASTER_GAIN：保持原始电平
+        }
+    }
 
     actual fun load(newItems: List<AudioQueueItem>, startIndex: Int) {
         stopInternal()
@@ -76,6 +96,8 @@ actual class AudioPlayer {
             val clip = AudioSystem.getClip()
             val stream = AudioSystem.getAudioInputStream(java.io.File(item.audioPath))
             clip.open(stream)
+            currentClip = clip
+            applyVolume()
             clip.microsecondPosition = pausedAtMicros
             pausedAtMicros = 0L
             clip.start()

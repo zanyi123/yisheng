@@ -75,6 +75,7 @@ fun VoiceLibraryScreen() {
                 val file = File(Repos.voiceDir(voice.id), "audition_${nowMs()}.wav")
                 file.writeBytes(result.audio)
                 val player = AudioPlayer()
+                player.setVolume(AppRuntime.settings.playerVolume)
                 player.load(listOf(AudioQueueItem(0, file.path, 0)), 0)
                 player.play()
             } catch (e: Throwable) {

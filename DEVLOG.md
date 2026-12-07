@@ -461,3 +461,16 @@
   - Exporter：`cancel()` 改名 `cancelExport()`（与 CoroutineScope.cancel 扩展重载歧义）+ 删重复方法体。
   - Exporter/SynthOrchestrator 的 launch 体包 try/finally：异常/取消路径也停前台服务（原先只在成功路径停，服务会残留）。
 - **验证**：桌面 JVM 编译通过 + `:desktopApp:run` 最终代码态启动无异常；Android `assembleDebug` APK 产出（真机验证待设备连接，重点：合成/导出期间锁屏不被杀、通知出现、任务结束通知消失）。
+
+## [2026-12-07] 音量键：播放页应用内音量控制（用户实测反馈：此前无音量调节，两端拉满系统音量都不好听清）
+
+- **先量响度定位问题**：ffmpeg volumedetect 测归档导出成品（Re0 中文序章 M4A/WAV）：mean -21.7dB / max -0.9dB——正常语音响度（典型 -20~-16dB），**音源不偏小**。结论：缺的是应用内音量控制，不是增益修复。
+- **实现**（0–100%，默认 100%，按档案持久化）：
+  - Settings 加 `playerVolume: Float = 1f`；Room 版本 3→4 手写迁移 `ALTER TABLE settings ADD COLUMN playerVolume REAL NOT NULL DEFAULT 1.0`（沿用 1→2/2→3 的写法，不动用户数据）。
+  - AudioPlayer expect 加 `setVolume(level: Float)`。Android actual = ExoPlayer `player.volume`（0–1）；桌面 actual = 当前 Clip 的 MASTER_GAIN（dB=20·log10(v)，混音器不支持则跳过；暂停/换段后新 Clip 打开时沿用当前值）。
+  - 播放页控制条在进度文案与播放键之间加音量行：🔊 + Slider + 百分比；拖动即时生效，松手 `AppRuntime.saveSettings` 持久化。声线库试听同样读持久化音量。
+- **验证**：
+  - 两端编译 ✅；桌面 MASTER_GAIN 通路独立验证（javac 小程序：45% → 目标 -6.94dB 实写 -6.94dB，混音器量程 [-80, +6.02]dB）✅。
+  - 播放页 UI 截图 ✅（devlog-assets/m2_反馈/音量键_播放页45.png）：种子数据 playerVolume=0.45 → 界面滑块与百分比显示 45%，持久化值→UI 链路正确；布局与进度条/播放键无冲突。
+  - 本环境限制：ZCode shell 输入注入不可用（SetCursorPos 无效），拖动交互未自动化；桌面 UI 验证用临时脚手架（启动参数直开播放页，**验证后已 git 还原，不随功能交付**）+ 临时数据目录种子数据（已删除，未触碰真实数据）。
+- **待用户验收**（只有用户能做）：真机/桌面拖音量条听效果；Android 端除编译外未上设备（无连接设备）。

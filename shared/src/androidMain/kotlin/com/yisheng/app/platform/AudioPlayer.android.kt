@@ -74,6 +74,10 @@ actual class AudioPlayer {
         }
     }
 
+    actual fun setVolume(level: Float) {
+        player.volume = level.coerceIn(0f, 1f)
+    }
+
     actual fun release() {
         player.release()
     }

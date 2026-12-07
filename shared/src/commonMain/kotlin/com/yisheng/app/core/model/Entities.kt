@@ -203,6 +203,8 @@ data class Settings(
     val onlineDownloadEnabled: Boolean = true,
     /** 是否已完成接入向导 */
     val wizardDone: Boolean = false,
+    /** 播放音量 0-1（应用内音量控制，用户实测反馈） */
+    val playerVolume: Float = 1f,
 )
 
 /** 费用记录，追加写入数据库。客户端构造时 profileId 留空，入库时由仓库填当前档案 */
