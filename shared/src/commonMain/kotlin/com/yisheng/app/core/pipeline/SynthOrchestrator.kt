@@ -259,6 +259,7 @@ class SynthOrchestrator(
                     val f = File(audioDir, cacheKey(settings.ttsModel, voice.providerVoiceId, parts.text, parts.instruction ?: "", seed, hotfix) + ".wav")
                     f.parentFile?.mkdirs()
                     f.writeBytes(result.audio)
+                    LoudnessNormalizer.normalizeInPlace(f) // 响度归一（失败保持原样）
                     candidates.add(f.path)
                     Repos.addUsage(result.usage.copy(workId = workId, chapterId = chapterId))
                     if (n == 0) pickedPath = f.path
@@ -303,6 +304,7 @@ class SynthOrchestrator(
             )
             target.parentFile?.mkdirs()
             target.writeBytes(result.audio)
+            LoudnessNormalizer.normalizeInPlace(target) // 响度归一（失败保持原样）
             Repos.addUsage(result.usage)
             true
         } catch (_: Throwable) {

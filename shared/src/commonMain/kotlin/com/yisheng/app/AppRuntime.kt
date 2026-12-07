@@ -41,6 +41,8 @@ object AppRuntime {
         settings = Repos.loadSettings()
         pinLocked.value = Repos.currentProfileRow()?.pinHash?.isNotBlank() == true
         ready.value = true
+        // 存量音频响度归一：一次性后台迁移（标记文件防重复；用户反馈合成音频偏小声）
+        bgScope.launch { runCatching { com.yisheng.app.core.pipeline.LoudnessNormalizer.migrateExistingAudio() } }
     }
 
     /** 校验当前档案密码；通过则解锁本次会话 */
