@@ -1,0 +1,7 @@
+{
+  "versionName": "1.1.0",
+  "versionCode": 2,
+  "notes": "音量键、朗读响度提升、后台保活",
+  "apkUrl": "https://gitee.com/<你的Gitee用户名>/yisheng-update/releases/download/v1.1.0/yisheng-1.1.0.apk",
+  "desktopUrl": "https://gitee.com/<你的Gitee用户名>/yisheng-update/releases/download/v1.1.0/yisheng-1.1.0-windows.zip"
+}

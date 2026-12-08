@@ -72,6 +72,10 @@ fun App() {
             val ready by AppRuntime.ready.collectAsState()
             val pinLocked by AppRuntime.pinLocked.collectAsState()
             LaunchedEffect(Unit) { AppRuntime.init() }
+            // 启动静默检查更新（D20）；失败不打扰，发现新版由 UpdateDialog 提示
+            LaunchedEffect(ready) {
+                if (ready) com.yisheng.app.core.update.UpdateManager.check(silent = true)
+            }
             if (!ready) {
                 Box(Modifier.fillMaxSize()) {}
             } else if (pinLocked) {
@@ -79,7 +83,62 @@ fun App() {
             } else {
                 RootNav()
             }
+            UpdateDialog()
         }
+    }
+}
+
+/** 发现新版时的更新提示（只在启动静默检查后弹；手动检查的结果在设置页内联显示） */
+@Composable
+private fun UpdateDialog() {
+    val state by com.yisheng.app.core.update.UpdateManager.state.collectAsState()
+    var dismissed by remember { mutableStateOf(false) }
+    if (dismissed) return
+    when (val s = state) {
+        is com.yisheng.app.core.update.UpdateManager.State.Available -> {
+            if (com.yisheng.app.core.update.UpdateManager.lastCheckWasSilent) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { dismissed = true },
+                    title = { Text("发现新版本 v" + s.info.versionName) },
+                    text = {
+                        Column {
+                            if (s.info.notes.isNotBlank()) Text(s.info.notes)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "当前 v" + com.yisheng.app.core.update.UpdateManager.VERSION_NAME,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            com.yisheng.app.core.update.UpdateManager.startDownload()
+                        }) { Text("立即更新") }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { dismissed = true }) { Text("暂不") }
+                    },
+                )
+            }
+        }
+        is com.yisheng.app.core.update.UpdateManager.State.Downloading -> {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { Text("正在下载更新") },
+                text = {
+                    Column {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { s.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text("已下载 ${(s.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {},
+            )
+        }
+        else -> {}
     }
 }
 

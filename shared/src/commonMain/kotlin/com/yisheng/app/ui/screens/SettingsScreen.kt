@@ -12,7 +12,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -31,8 +33,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yisheng.app.AppRuntime
+import com.yisheng.app.core.update.UpdateManager
 import com.yisheng.app.getPlatform
 import com.yisheng.app.platform.SecretStore
+import com.yisheng.app.platform.openUrl
 import com.yisheng.app.ui.AppTopBar
 import java.io.File
 
@@ -299,6 +303,43 @@ fun SettingsScreen(
             SectionTitle("存储")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { clearConfirm = true }) { Text("清理音频缓存") }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+
+            SectionTitle("版本与更新")
+            val updateState by UpdateManager.state.collectAsState()
+            Text(
+                "当前版本 v" + UpdateManager.VERSION_NAME + "（" + UpdateManager.VERSION_CODE + "）",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            when (val s = updateState) {
+                is UpdateManager.State.Checking ->
+                    Text("检查更新中…", style = MaterialTheme.typography.bodySmall)
+                is UpdateManager.State.UpToDate ->
+                    Text("已是最新版本", style = MaterialTheme.typography.bodySmall)
+                is UpdateManager.State.Available -> {
+                    Text("发现新版本 v" + s.info.versionName, style = MaterialTheme.typography.bodyMedium)
+                    if (s.info.notes.isNotBlank()) {
+                        Text(s.info.notes, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { UpdateManager.startDownload() }) { Text("立即更新") }
+                    }
+                }
+                is UpdateManager.State.Downloading -> {
+                    Text(
+                        "下载中 ${(s.progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateManager.State.Failed ->
+                    Text(s.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                is UpdateManager.State.Idle -> {}
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { scope2.launch { UpdateManager.check(false) } }) { Text("检查更新") }
+                TextButton(onClick = { openUrl(UpdateManager.RELEASE_PAGE_URL) }) { Text("发布页") }
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
 

@@ -491,3 +491,17 @@
   - 两端构建通过；桌面端真实启动路径跑迁移：完成、无异常（桌面数据目录无音频，改写 0 个 + 写标记，符合预期）。
 - **对用户的落地**：手机装新 APK 后**首次启动自动把所有已合成段归一**（不花合成额度）；之后的合成/重生成落盘即归一；导出的 M4A/WAV 同步受益；音量键保持 0–100% 微调。
 - **待用户验收**：试听对比文件/装新 APK 听存量章节；仍嫌不够响再调 TARGET_RMS_DB（一个常量）。
+
+## [2026-12-08] 应用内更新：版本清单轮询 + 全量包（D20，用户提"打补丁包更新+实时更新通知"）
+
+- **方案拍板**（AskUserQuestion：托管=用户选 Gitee；现在实现）：不做差量补丁（当前包体 20-30MB，差量维护成本远大于流量收益，侧载场景业界也是全量）；不做推送后端（真推送要厂商通道+服务器，杀鸡牛刀）——用**版本清单轮询**：启动时+设置页手动拉 Gitee 上的静态 version.json，比 versionCode，新版弹窗，效果即"发版后用户下次打开就看到"。
+- **实现**：
+  - `UpdateManager`（commonMain，ktor+OkHttp）：拉清单→解析（kotlinx.serialization）→比版本→状态流（Checking/UpToDate/Available/Downloading/Failed）；静默检查（启动）失败回 Idle 不打扰，手动检查失败进 Failed 可重试。
+  - 平台 actual `downloadAndOfferUpdate`：Android 流式下载 APK 到外部 Download 目录→FileProvider+ACTION_VIEW 拉起系统安装器；桌面下载 zip 到 Downloads→打开所在文件夹（用户自行解压替换）。
+  - UI：设置页"版本与更新"段（当前版本/检查更新/发布页/内联状态+进度条）；AppRoot 启动静默检查 + 只对静默检查弹更新对话框（手动检查内联显示，避免双重打扰）；下载中对话框显示进度。
+  - 清单：REQUEST_INSTALL_PACKAGES 权限 + FileProvider（res/xml/file_paths.xml，外部 Download/ 路径）。版本号版本升到 1.1.0(2)，发版时三处一起改（build.gradle + UpdateManager 常量 + version.json）。
+- **验证**：
+  - 两端构建通过；
+  - **整链路实测**：临时脚手架（已还原）把更新源指到本地假清单服务（versionCode=99）→ 启动静默检查→解析→比版本→弹出"发现新版本 v9.9.9"+更新说明+暂不/立即更新，截图 devlog-assets/m2_反馈/更新提示弹窗_本地假清单.png；下载→安装链路代码路径同一状态机，真机发版后验收。
+- **给用户的活**（开工准备清单已加）：Gitee 建公开仓库 `yisheng-update`，传 `update-source/version.json`；**Gitee 用户名不是 zanyi123 的话**，改 version.json 两处链接 + 告诉实现窗口改代码常量（更新源地址是代码常量，改了要发版）。
+- 用户操作说明见 `update-source/README.md`（一次性准备 + 每次发版五步）。
