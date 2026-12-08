@@ -518,3 +518,10 @@
 - 素材：logo.png（2048×2048，用户提供），原图归档 devlog-assets/logo.png。
 - 生成：PIL LANCZOS 缩放五档密度（mdpi 48 / hdpi 72 / xhdpi 96 / xxhdpi 144 / xxxhdpi 192），ic_launcher 与 ic_launcher_round 同图（桌面自动裁形）。
 - 打包：assembleRelease 重出 APK（hash 10b25252 → e8053d14），发布副本 易声-v1.1.0.apk 同步更新；签名不变（项目固定签名）。
+
+## [2026-12-09] AI 预填后台化（M2 遗留）+ 标准10 锁定行为固化（单测）
+
+- **AI 预填后台化**：之前预填跑在标注页自己的协程域，切到别的页面任务即被取消，几百句的章白等。新增 `PrefillManager`（全局单例 + StateFlow 状态机 + KeepAlive 前台服务保活）：发起后切页/切章/锁屏都继续跑；一次只跑一个；标注页按钮变「取消预填」，进度/结果/失败原因内联显示（失败红色），完成与静音段计数照旧。
+- **标准 10 后半句固化**：「锁定的片段在全部重合成时不被覆盖」——逻辑早已在 resolveOutcome（锁定+READY → LockOrDone），本批把 private 提为 internal 并新增 5 项单测全部通过：锁定+READY 不覆盖 / 锁定+FAILED 仍重试 / 锁定+PENDING 照常合成 / 未锁定+READY 批量照常重合成 / 声线-模型不匹配跳过（5.2 防护顺带固化）。
+- **标准 9（cosyvoice 跑通）审计结论**：指令/标签按模型分别构造（SpeechAssembler：cosyvoice 系无标签全指令）已实现；**缺口是 TTS 域名路由**——createVoice/SpeechSynthesizer 都用设置里的单一 baseUrl，而文档 D8/5.3 表明 qwen 系必须走业务空间新域名、cosyvoice 系在旧域名可用；用户 Key 是业务空间 Key（旧域名不认）。cosyvoice 到底走哪个域名字段、业务空间 Key 能否调 cosyvoice，必须实测（卡 DASHSCOPE_API_KEY 环境变量，等用户设备后跑，方向二选一：新域名直连 or 旧域名+普通 Key）。
+- 验证：单测 5 过 0 败；两端编译通过；桌面运行无异常。

@@ -89,9 +89,9 @@ fun TagTab(workId: String, chapterId: String) {
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var filterTagId by remember { mutableStateOf<String?>(null) }
     var filterMenu by remember { mutableStateOf(false) }
-    var aiBusy by remember { mutableStateOf(false) }
-    var aiProgress by remember { mutableStateOf("") }
-    var aiError by remember { mutableStateOf<String?>(null) }
+    // AI 预填后台化（M2 遗留）：任务挂全局 PrefillManager，离开本页也继续跑
+    val prefillState by com.yisheng.app.core.ai.PrefillManager.state.collectAsState()
+    val prefillRunning = prefillState is com.yisheng.app.core.ai.PrefillManager.State.Running
     var confirmTarget by remember { mutableStateOf<com.yisheng.app.core.model.Segment?>(null) }
     var confirmAllJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var emotionTarget by remember { mutableStateOf<com.yisheng.app.core.model.Segment?>(null) }
@@ -101,22 +101,7 @@ fun TagTab(workId: String, chapterId: String) {
     }.value
 
     fun runAiPrefill() {
-        aiBusy = true
-        aiError = null
-        aiProgress = "AI 正在判断说话人和情绪…"
-        scope.launch {
-            try {
-                val (n, silent) = Repos.aiSuggestAnnotations(workId, chapterId) { done, total ->
-                    aiProgress = "AI 判断中… $done / $total 句"
-                }
-                aiProgress = "完成：建议 $n 条${if (silent > 0) "，静音 $silent 段" else ""}"
-            } catch (e: Throwable) {
-                aiError = e.message ?: "AI 预填失败"
-                aiProgress = ""
-            } finally {
-                aiBusy = false
-            }
-        }
+        com.yisheng.app.core.ai.PrefillManager.start(workId, chapterId)
     }
 
     val displayList = sequence {
@@ -194,10 +179,12 @@ fun TagTab(workId: String, chapterId: String) {
                 Spacer(Modifier.weight(1f))
                 TextButton(
                     onClick = { confirmAllJob = scope.launch { Repos.confirmAllSuggestions(chapterId) } },
-                    enabled = suggestionCount > 0 && !aiBusy,
+                    enabled = suggestionCount > 0 && !prefillRunning,
                 ) { Text("全部确认($suggestionCount)") }
-                TextButton(onClick = { runAiPrefill() }, enabled = !aiBusy) {
-                    Text(if (aiBusy) "AI 预填中…" else "AI 预填")
+                TextButton(onClick = {
+                    if (prefillRunning) com.yisheng.app.core.ai.PrefillManager.cancel() else runAiPrefill()
+                }) {
+                    Text(if (prefillRunning) "取消预填" else "AI 预填")
                 }
                 TextButton(onClick = {
                     multiSelect = !multiSelect
@@ -264,13 +251,22 @@ fun TagTab(workId: String, chapterId: String) {
                     }
                 }
             }
-            if (aiProgress.isNotEmpty() || aiError != null) {
-                Text(
-                    text = aiError ?: aiProgress,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (aiError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                )
+            when (val ps = prefillState) {
+                is com.yisheng.app.core.ai.PrefillManager.State.Running ->
+                    Text(
+                        text = ps.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                is com.yisheng.app.core.ai.PrefillManager.State.Finished ->
+                    Text(
+                        text = ps.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ps.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    )
+                else -> {}
             }
 
             // ---- 正文（懒加载）----

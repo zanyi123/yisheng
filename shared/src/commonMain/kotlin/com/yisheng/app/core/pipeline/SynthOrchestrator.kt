@@ -165,14 +165,15 @@ class SynthOrchestrator(
         parallel.forEach { it.join() }
     }
 
-    /** 每段在批量合成里的处理结果 */
-    private sealed interface SegmentOutcome {
+    /** 每段在批量合成里的处理结果（internal 供单测） */
+    internal sealed interface SegmentOutcome {
         data object LockOrDone : SegmentOutcome
         data object Skip : SegmentOutcome
         data class Synthesize(val providerVoiceId: String, val text: String, val instruction: String?) : SegmentOutcome
     }
 
-    private fun resolveOutcome(
+    /** internal 供单测（M2 标准 10：锁定片段不被批量重合成覆盖的行为固化） */
+    internal fun resolveOutcome(
         segment: Segment,
         tags: Map<String, com.yisheng.app.core.model.Character>,
         voices: Map<String, com.yisheng.app.core.model.Voice>,
