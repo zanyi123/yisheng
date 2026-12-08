@@ -505,3 +505,10 @@
   - **整链路实测**：临时脚手架（已还原）把更新源指到本地假清单服务（versionCode=99）→ 启动静默检查→解析→比版本→弹出"发现新版本 v9.9.9"+更新说明+暂不/立即更新，截图 devlog-assets/m2_反馈/更新提示弹窗_本地假清单.png；下载→安装链路代码路径同一状态机，真机发版后验收。
 - **给用户的活**（开工准备清单已加）：Gitee 建公开仓库 `yisheng-update`，传 `update-source/version.json`；**Gitee 用户名不是 zanyi123 的话**，改 version.json 两处链接 + 告诉实现窗口改代码常量（更新源地址是代码常量，改了要发版）。
 - 用户操作说明见 `update-source/README.md`（一次性准备 + 每次发版五步）。
+
+## [2026-12-08] 项目签名固定 + 发布首个签名 APK v1.1.0(2)
+
+- **为什么定死签名**：Android 要求升级包签名与已装应用一致，不一致必须卸载重装（丢本地标注/音频）。应用内更新（D20）更依赖这一点。决策：把本机调试签名收编为项目正式签名（`signing/yisheng.jks`，复制自 ~/.android/debug.keystore）——与手机上已装的 debug 包**签名相同，直接覆盖升级不丢数据**；此后 debug/release 两构建类型统一用它，身份永远一致。
+- **实现**：androidApp/build.gradle.kts 读 `signing/keystore.properties`（storeFile/storePassword/keyAlias/keyPassword）建 signingConfigs.yisheng，debug 与 release 都挂它；signing/ 整目录已 .gitignore（含密码，不上 GitHub）。`signing/` 缺失时优雅回落默认行为。
+- **验证**：assembleRelease 通过，产出 `androidApp/build/outputs/apk/release/androidApp-release.apk`（18.3MB）；apksigner 验签通过（CN=Android Debug，SHA-256 32d2c7c1...，与手机已装一致）。对外发布副本：`E:\项目储存\易声app\易声-v1.1.0.apk`。
+- **给用户的活（开工准备清单已加）**：把 `yisheng-kmp/signing/` 整个文件夹备份到网盘/别处——**丢了就永远无法给已装应用升级**（只能卸载重装丢数据）。

@@ -24,3 +24,6 @@ node_modules/
 # 运行日志与临时产物
 debug.log
 *.log
+
+# 项目签名（含密码，绝不提交；备份说明见 DEVLOG）
+signing/
