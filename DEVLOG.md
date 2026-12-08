@@ -512,3 +512,9 @@
 - **实现**：androidApp/build.gradle.kts 读 `signing/keystore.properties`（storeFile/storePassword/keyAlias/keyPassword）建 signingConfigs.yisheng，debug 与 release 都挂它；signing/ 整目录已 .gitignore（含密码，不上 GitHub）。`signing/` 缺失时优雅回落默认行为。
 - **验证**：assembleRelease 通过，产出 `androidApp/build/outputs/apk/release/androidApp-release.apk`（18.3MB）；apksigner 验签通过（CN=Android Debug，SHA-256 32d2c7c1...，与手机已装一致）。对外发布副本：`E:\项目储存\易声app\易声-v1.1.0.apk`。
 - **给用户的活（开工准备清单已加）**：把 `yisheng-kmp/signing/` 整个文件夹备份到网盘/别处——**丢了就永远无法给已装应用升级**（只能卸载重装丢数据）。
+
+## [2026-12-09] 应用图标：用户提供的 logo 替换全套启动器图标
+
+- 素材：logo.png（2048×2048，用户提供），原图归档 devlog-assets/logo.png。
+- 生成：PIL LANCZOS 缩放五档密度（mdpi 48 / hdpi 72 / xhdpi 96 / xxhdpi 144 / xxxhdpi 192），ic_launcher 与 ic_launcher_round 同图（桌面自动裁形）。
+- 打包：assembleRelease 重出 APK（hash 10b25252 → e8053d14），发布副本 易声-v1.1.0.apk 同步更新；签名不变（项目固定签名）。
